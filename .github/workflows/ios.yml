@@ -18,7 +18,7 @@ permissions:
 jobs:
   generated-ios-scaffold:
     name: Generated iOS scaffold (xcodebuild simulator, unsigned)
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 45
     steps:
       - name: Checkout repository

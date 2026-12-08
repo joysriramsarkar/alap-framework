@@ -251,12 +251,13 @@ func TestSQLRunnerMySQLChecksumDrift(t *testing.T) {
 		UpSQL:   "CREATE TABLE " + users + " (id BIGINT PRIMARY KEY, email VARCHAR(191)) ENGINE=InnoDB",
 	})
 
-	if _, err := drifted.Migrate(ctx); !errors.Is(err, ErrChecksumMismatch) {
-		t.Fatalf("migrate error = %v, want ErrChecksumMismatch", err)
+	_, migrateErr := drifted.Migrate(ctx)
+	if !errors.Is(migrateErr, ErrChecksumMismatch) {
+		t.Fatalf("migrate error = %v, want ErrChecksumMismatch", migrateErr)
 	}
 	var check *ChecksumError
-	if !errors.As(err, &check) {
-		t.Fatalf("error %T does not wrap *ChecksumError", err)
+	if !errors.As(migrateErr, &check) {
+		t.Fatalf("error %T does not wrap *ChecksumError", migrateErr)
 	}
 	if check.Version != 1 || check.Want == check.Got {
 		t.Fatalf("unexpected ChecksumError: %+v", check)
