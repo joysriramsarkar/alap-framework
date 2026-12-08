@@ -229,3 +229,117 @@ func TestGeneratedGitignoreExcludesLocalProperties(t *testing.T) {
 		t.Fatalf("toolchain local.properties should be allowed: %v", err)
 	}
 }
+
+func TestGeneratedScaffoldIncludesInstrumentedTest(t *testing.T) {
+	tempDir := generateTestProject(t, []byte("NABC"))
+
+	appBuild := readGenerated(t, tempDir, "app/build.gradle.kts")
+	for _, want := range []string{
+		`testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"`,
+		`androidTestImplementation("androidx.test:core:1.6.1")`,
+		`androidTestImplementation("androidx.test:runner:1.6.2")`,
+		`androidTestImplementation("androidx.test:rules:1.6.1")`,
+		`androidTestImplementation("androidx.test.ext:junit:1.2.1")`,
+		`androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")`,
+	} {
+		if !strings.Contains(appBuild, want) {
+			t.Errorf("app/build.gradle.kts missing %q", want)
+		}
+	}
+
+	testSource := readGenerated(t, tempDir, "app/src/androidTest/java/io/alap/app/AlapActivityTest.kt")
+	for _, want := range []string{
+		"@RunWith(AndroidJUnit4::class)",
+		"ActivityScenario.launch(AlapActivity::class.java)",
+		"AlapActivity.TITLE_MARKER",
+		"AlapActivity.FALLBACK_MARKER",
+		"build-only stub",
+	} {
+		if !strings.Contains(testSource, want) {
+			t.Errorf("AlapActivityTest.kt missing %q", want)
+		}
+	}
+
+	activity := readGenerated(t, tempDir, "app/src/main/java/io/alap/app/AlapActivity.kt")
+	for _, want := range []string{
+		`const val TITLE_MARKER = "alap_scaffold_title"`,
+		`const val FALLBACK_MARKER = "alap_scaffold_fallback_status"`,
+		"tag = TITLE_MARKER",
+		"tag = FALLBACK_MARKER",
+	} {
+		if !strings.Contains(activity, want) {
+			t.Errorf("AlapActivity.kt missing stable test marker %q", want)
+		}
+	}
+}
+
+func TestValidateProjectRejectsMissingInstrumentedTest(t *testing.T) {
+	tempDir := generateTestProject(t, []byte("NABC"))
+	if err := os.Remove(filepath.Join(tempDir, "app", "src", "androidTest", "java", "io", "alap", "app", "AlapActivityTest.kt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateProject(tempDir); err == nil {
+		t.Fatal("ValidateProject succeeded without the instrumented test source")
+	}
+}
+
+func TestValidateProjectRejectsMissingInstrumentationRunner(t *testing.T) {
+	tempDir := generateTestProject(t, []byte("NABC"))
+	path := filepath.Join(tempDir, "app", "build.gradle.kts")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := strings.Replace(string(raw),
+		`testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"`,
+		`// runner removed`, 1)
+	if broken == string(raw) {
+		t.Fatal("test fixture did not contain the instrumentation runner line")
+	}
+	if err := os.WriteFile(path, []byte(broken), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateProject(tempDir); err == nil {
+		t.Fatal("ValidateProject succeeded without testInstrumentationRunner")
+	}
+}
+
+func TestValidateProjectRejectsMissingAndroidTestDependency(t *testing.T) {
+	tempDir := generateTestProject(t, []byte("NABC"))
+	path := filepath.Join(tempDir, "app", "build.gradle.kts")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := strings.Replace(string(raw),
+		`androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")`,
+		`// espresso removed`, 1)
+	if broken == string(raw) {
+		t.Fatal("test fixture did not contain the espresso dependency line")
+	}
+	if err := os.WriteFile(path, []byte(broken), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateProject(tempDir); err == nil {
+		t.Fatal("ValidateProject succeeded without an androidTest espresso dependency")
+	}
+}
+
+func TestValidateProjectRejectsMissingFallbackMarker(t *testing.T) {
+	tempDir := generateTestProject(t, []byte("NABC"))
+	path := filepath.Join(tempDir, "app", "src", "main", "java", "io", "alap", "app", "AlapActivity.kt")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := strings.Replace(string(raw), "tag = FALLBACK_MARKER", "// marker removed", 1)
+	if broken == string(raw) {
+		t.Fatal("test fixture did not contain the fallback marker assignment")
+	}
+	if err := os.WriteFile(path, []byte(broken), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateProject(tempDir); err == nil {
+		t.Fatal("ValidateProject succeeded without the stable fallback marker")
+	}
+}

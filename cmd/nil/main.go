@@ -24,7 +24,6 @@ import (
 	"github.com/joysriramsarkar/alap-framework/compiler/lsp"
 	"github.com/joysriramsarkar/alap-framework/compiler/parser"
 	"github.com/joysriramsarkar/alap-framework/compiler/types"
-	"github.com/joysriramsarkar/alap-framework/pkg/manager"
 	"github.com/joysriramsarkar/alap-framework/platform/android"
 	"github.com/joysriramsarkar/alap-framework/platform/ios"
 	"github.com/joysriramsarkar/alap-framework/platform/linux"
@@ -287,18 +286,13 @@ func main() {
 			fmt.Fprintf(os.Stderr, "alap lsp: error: %v\n", err)
 		}
 	case "pm":
-		// Only `install` is implemented; reject other subcommands instead
-		// of silently running install for e.g. `alap pm remove foo`.
-		if len(args) > 0 && args[0] != "install" {
-			fmt.Fprintf(os.Stderr, "alap pm: unknown subcommand %q (only 'install' is supported)\n", args[0])
+		if err := runPM(args); err != nil {
+			fmt.Fprintf(os.Stderr, "alap pm: %v\n", err)
+			if isUsageError(err) {
+				fmt.Fprint(os.Stderr, pmUsage)
+			}
 			os.Exit(1)
 		}
-		pm := manager.New(".")
-		if err := pm.Install(); err != nil {
-			fmt.Fprintf(os.Stderr, "alap pm: error: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Println("✓ Dependencies locked in alap.lock (integrity unresolved: no artifacts are downloaded or hashed yet)")
 	case "build":
 		platform := "onuron"
 		if len(args) > 0 {
@@ -338,7 +332,7 @@ Commands:
   alap run [file]          Compile and run (default: src/main.nil)
   alap repl                Start interactive NilLang REPL
   alap lsp                 Start Language Server Protocol daemon
-  alap pm [install]        Resolve and lock package dependencies
+  alap pm <command>        NilPM: install|sync|verify|resolve|list|add|remove
   alap build <platform>    Build for platform:
                             onuron  → Onuron native app (.nilax / .nabc)
                             android → Android APK / JNI scaffold

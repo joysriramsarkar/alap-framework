@@ -9,7 +9,7 @@ on:
 
 jobs:
   postgres:
-    name: Real PostgreSQL ORM transactions
+    name: Real PostgreSQL ORM and migration integration
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -43,7 +43,10 @@ jobs:
         with:
           go-version: '1.25.0'
           cache: true
-      - name: Run live PostgreSQL integration
+      - name: Run live PostgreSQL integrations
         env:
           TEST_POSTGRES_DSN: postgres://alap:alap@localhost:5432/alap?sslmode=disable
-        run: go test ./data/orm -run '^TestSQLDriverPostgresIntegration$' -count=1 -v
+        run: >-
+          go test ./data/orm ./data/migration
+          -run '^(TestSQLDriverPostgresIntegration|TestSQLRunnerPostgres)$'
+          -count=1 -v

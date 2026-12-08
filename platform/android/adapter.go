@@ -1,10 +1,12 @@
 // Package android implements the Alap platform adapter for Android.
 //
 // GenerateProject emits a complete Gradle/Android Studio project scaffold with
-// a JNI bridge and a build-only native runtime stub. The generated APK compiles
-// and installs, but it is a scaffold: alap_runtime_stub.c deliberately does not
-// execute NABC bytecode or render a real NilLang UI. See docs/PLATFORMS.md for
-// the remaining native-runtime work.
+// a JNI bridge, a build-only native runtime stub, and an instrumented smoke
+// test. The generated APK compiles and installs, but it is a scaffold:
+// alap_runtime_stub.c deliberately does not execute NABC bytecode or render a
+// real NilLang UI. The instrumented test only asserts that the scaffold
+// activity launches and shows its explicit fallback message. See
+// docs/PLATFORMS.md for the remaining native-runtime work.
 package android
 
 import (
@@ -40,6 +42,7 @@ func (a *Adapter) GenerateProject(outputDir string, bytecode []byte) error {
 	appDir := filepath.Join(outputDir, "app")
 	srcMain := filepath.Join(appDir, "src", "main")
 	javaPkgDir := filepath.Join(srcMain, "java", "io", "alap", "app")
+	srcAndroidTest := filepath.Join(appDir, "src", "androidTest", "java", "io", "alap", "app")
 	cppDir := filepath.Join(srcMain, "cpp")
 	resDir := filepath.Join(srcMain, "res")
 	valuesDir := filepath.Join(resDir, "values")
@@ -52,6 +55,7 @@ func (a *Adapter) GenerateProject(outputDir string, bytecode []byte) error {
 		appDir,
 		srcMain,
 		javaPkgDir,
+		srcAndroidTest,
 		cppDir,
 		valuesDir,
 		drawableDir,
@@ -129,6 +133,11 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
+        // Instrumented smoke test entry point (see app/src/androidTest). The
+        // test only proves the scaffold activity launches and renders its
+        // explicit fallback UI; it is not a NilLang runtime test.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
         ndk {
             abiFilters.addAll(listOf("arm64-v8a", "x86_64"))
         }
@@ -158,9 +167,20 @@ android {
     }
 }
 
+// Instrumented test dependencies pinned for AGP 8.7.3 / Kotlin 2.0.21 and
+// compileSdk 35. They are test-only and do not change the runtime surface of
+// the generated app.
+dependencies {
+    androidTestImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:rules:1.6.1")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
+}
+
 // The scaffold uses only Android platform APIs (android.app.Activity and
-// org.json), so it needs no AndroidX/Material dependencies. The Kotlin Gradle
-// plugin adds kotlin-stdlib automatically.
+// org.json) in its main source set, so it needs no AndroidX/Material runtime
+// dependencies. The Kotlin Gradle plugin adds kotlin-stdlib automatically.
 `, a.PackageID, a.TargetSDK, a.PackageID, a.MinSDK, a.TargetSDK)
 
 	// 6. AndroidManifest.xml
@@ -215,6 +235,12 @@ class AlapActivity : Activity() {
         private const val TAG = "AlapActivity"
         private const val ASSET_NAME = "main.nabc"
 
+        // Stable tags consumed by the instrumented smoke test. They identify
+        // the scaffold shell and its explicit fallback message; they are not a
+        // claim that NilLang bytecode is executed.
+        const val TITLE_MARKER = "alap_scaffold_title"
+        const val FALLBACK_MARKER = "alap_scaffold_fallback_status"
+
         init {
             try {
                 System.loadLibrary("alap_native")
@@ -260,6 +286,14 @@ class AlapActivity : Activity() {
         scrollView.addView(rootContainer)
         setContentView(scrollView)
 
+        val titleView = TextView(this).apply {
+            text = "Alap Android Scaffold"
+            textSize = 22f
+            setTextColor(Color.parseColor("#1C1C1E"))
+            tag = TITLE_MARKER
+        }
+        rootContainer.addView(titleView)
+
         loadAndRenderAlapApp()
     }
 
@@ -300,6 +334,7 @@ class AlapActivity : Activity() {
                         " bytes). The bundled native runtime is a build-only stub, so no NilLang UI is rendered."
                     textSize = 16f
                     setTextColor(Color.parseColor("#176BFF"))
+                    tag = FALLBACK_MARKER
                 }
                 rootContainer.addView(statusText)
             }
@@ -392,7 +427,50 @@ class AlapActivity : Activity() {
 }
 `
 
-	// 8. CMakeLists.txt
+	// 8. Instrumented smoke test: launches the scaffold activity and asserts the
+	// explicit fallback UI. This is deliberately not a NilLang runtime test.
+	androidTestKt := `package io.alap.app
+
+import androidx.test.core.app.ActivityScenario
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.withTagValue
+import androidx.test.espresso.matcher.ViewMatchers.withText
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.LargeTest
+import org.hamcrest.Matchers.containsString
+import org.hamcrest.Matchers.equalTo
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Emulator smoke test for the generated scaffold only.
+ *
+ * It proves that AlapActivity launches and displays the scaffold title and the
+ * explicit "build-only stub" fallback message. The bundled native runtime does
+ * not execute NABC bytecode or render a NilLang UI, so this test must not be
+ * read as a runtime-execution test.
+ */
+@RunWith(AndroidJUnit4::class)
+@LargeTest
+class AlapActivityTest {
+
+    @Test
+    fun scaffoldFallbackScreenIsDisplayed() {
+        ActivityScenario.launch(AlapActivity::class.java).use {
+            onView(withTagValue(equalTo(AlapActivity.TITLE_MARKER as Any)))
+                .check(matches(isDisplayed()))
+            onView(withTagValue(equalTo(AlapActivity.FALLBACK_MARKER as Any)))
+                .check(matches(isDisplayed()))
+            onView(withText(containsString("build-only stub")))
+                .check(matches(isDisplayed()))
+        }
+    }
+}
+`
+
+	// 9. CMakeLists.txt
 	cmakeLists := `cmake_minimum_required(VERSION 3.22.1)
 project("alap_native" C)
 
@@ -417,7 +495,7 @@ target_link_libraries(alap_native
 )
 `
 
-	// 9. alap_jni.c
+	// 10. alap_jni.c
 	jniC := `// JNI bridge for the generated Android scaffold.
 //
 // Symbol names must stay in sync with:
@@ -510,7 +588,7 @@ Java_io_alap_app_AlapActivity_alapDestroy(JNIEnv *env, jobject thiz, jlong handl
 }
 `
 
-	// 10. alap_runtime_stub.c
+	// 11. alap_runtime_stub.c
 	// Build-only fallback implementation. This is NOT the NilLang runtime.
 	stubC := `// alap_runtime_stub.c — SCAFFOLD ONLY, NOT A NILRUNTIME IMPLEMENTATION.
 //
@@ -620,7 +698,7 @@ char *alap_runtime_get_ui_json(NilContext opaque) {
 }
 `
 
-	// 11. nilabi.h header inside cpp directory
+	// 12. nilabi.h header inside cpp directory
 	nilabiH := `#pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -661,7 +739,7 @@ char*      alap_runtime_get_ui_json(NilContext ctx);
 #endif
 `
 
-	// 12. res/values/styles.xml & strings.xml
+	// 13. res/values/styles.xml & strings.xml
 	stringsXml := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">%s</string>
@@ -715,6 +793,7 @@ local.properties
 		filepath.Join(appDir, "proguard-rules.pro"):            proguardRules,
 		filepath.Join(srcMain, "AndroidManifest.xml"):          manifest,
 		filepath.Join(javaPkgDir, "AlapActivity.kt"):           activityKt,
+		filepath.Join(srcAndroidTest, "AlapActivityTest.kt"):   androidTestKt,
 		filepath.Join(cppDir, "CMakeLists.txt"):                cmakeLists,
 		filepath.Join(cppDir, "alap_jni.c"):                    jniC,
 		filepath.Join(cppDir, "alap_runtime_stub.c"):           stubC,

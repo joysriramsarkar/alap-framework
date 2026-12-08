@@ -28,8 +28,9 @@ in the `nilLang` repository. Alap should therefore:
 - [x] Release workflow uses the same Go version as CI (`1.25.x`).
 - [x] `abi` cgo bridge is `unsafe.Pointer`-clean.
 - [x] Core packages have unit tests (compiler stages, runtime, UI, web, data).
-- [ ] Raise coverage on the known-gap packages (`runtime/repl`, `ui/animation`,
-      `stdlib/*`).
+- [x] Raise coverage on the known-gap packages (`runtime/repl`, `ui/animation`,
+      `stdlib/*`): deterministic REPL, animation, crypto/fs/log/net/time/
+      database tests; coverage 88–100% on the new suites.
 
 ## Milestone 2 — Documentation & honesty
 
@@ -58,6 +59,9 @@ in the `nilLang` repository. Alap should therefore:
 - [ ] Reference app (POS) rendered by the engine end-to-end.
 - [x] Renderer backend abstraction with a reference `SoftwareRenderer`; existing
       `Canvas` API preserved. GPU/Vulkan/Metal backends remain future work.
+- [x] Canonical render-tree bridge (`ui/bridge`): bidirectional
+      `engine.WidgetNode` ↔ canonical NilLang `VNode`, JSON, bounds/cycle checks.
+      This is not the legacy `component/build` source bridge.
 - [x] Accessibility groundwork: `ui/a11y` semantic nodes, role inference,
       overrides, validation issues and escaped tree dump.
   - [x] Deterministic focus traversal, action dispatcher, bounded live-region
@@ -105,10 +109,11 @@ legacy pipeline by default.
 - [~] Android/iOS adapters validated on real toolchains (build, not flash).
   - [x] Generated-project static consistency checks (Kotlin/JNI/CMake symbols,
         asset presence, stale ABI prefix rejection) for Android and iOS.
-  - [x] Android scaffold Gradle/NDK project builds a debug APK in CI, with a
-        clearly labelled native-runtime stub and no fake NABC execution.
-  - [ ] Real Android native runtime/JNI execution, emulator/device tests, iOS
-        Xcode project generation/signing and simulator/device validation.
+  - [x] Android scaffold Gradle/NDK project builds APKs in CI, with an API 35
+        emulator instrumentation smoke test of the explicit fallback UI.
+  - [x] iOS XcodeGen project + unsigned `xcodebuild` simulator build in CI.
+  - [ ] Real Android/iOS native runtime execution, signing/provisioning,
+        simulator launch/device runtime tests.
 - [~] Onuron adapter against the real `nilhal`/`nilui`/`nilbus`.
   - [x] Deny-by-default capabilities, explicit grant/revoke, manifest parsing,
         provider/broker interface and permission errors.
@@ -136,9 +141,8 @@ legacy pipeline by default.
         SQLite local tests plus PostgreSQL/MySQL live CI workflows.
   - [x] `data/migration.SQLRunner`: checksums/drift detection, per-migration
         transactions, PostgreSQL advisory lock, SQLite/MySQL lock table,
-        concurrent-runner tests.
-  - [ ] MySQL DDL atomicity limits, Postgres live migration run, exhaustive
-        cross-dialect/planner parity.
+        concurrent-runner tests; live PostgreSQL and MySQL CI workflows.
+  - [ ] MySQL DDL atomicity limits, exhaustive cross-dialect/planner parity.
 - [x] Concurrent load tests for the rate limiter; trusted-proxy client-IP
       resolution stops spoofed `X-Forwarded-For` from being trusted by default.
 - [x] Session store (`web/session`): secure random IDs, TTL/idle expiry,
@@ -151,15 +155,18 @@ legacy pipeline by default.
   - [x] Strict semver parse/compare/constraints; registry index fetch, transitive
         resolution with cycle/conflict detection; Ed25519 trust store; safe
         tar.gz extraction and atomic `PackageInstaller`.
+  - [x] Bounded deterministic backtracking solver; `alap pm install --locked`,
+        `sync`, `verify`, `resolve`, `list`, `add`, `remove`; signed index
+        verification with a supplied trust store.
   - [ ] Public registry discovery/auth, trust-root distribution/rotation,
-        backtracking solver, CLI wiring, cross-process cache locking, package
-        lifecycle hooks.
+        lifecycle hooks, cross-process cache locking.
 - [x] Scheduler reliability: panic recovery, per-task contexts, `SpawnContext`/
       `TrySpawn`, graceful `Shutdown`, queue accounting, stats and race tests.
   - [ ] Forcible termination of context-ignoring tasks is not possible without
         process isolation.
-- [x] In-process benchmarks and bounded soak invariants (`tests/soak`), weekly
-      CI workflow. Not production capacity proof; no real sockets/HTTP/TLS/disk.
+- [x] Benchmarks and bounded soak invariants (`tests/soak`), including loopback
+      HTTP/TLS/SSE/WebSocket, 10k-request and 100-client soaks; weekly CI.
+      Still in-process, not production capacity proof.
 
 ---
 

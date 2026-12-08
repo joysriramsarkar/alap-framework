@@ -48,8 +48,11 @@ jobs:
       - name: Verify module dependencies
         run: go mod verify
 
+      - name: Run soak functional invariants
+        run: go test -count=1 -timeout 5m ./tests/soak
+
       - name: Run soak benchmarks
-        run: go test -run '^$' -bench . -benchtime=100ms -count=1 ./tests/soak
+        run: go test -run '^$' -bench . -benchtime=50ms -count=1 ./tests/soak
 
       - name: Run race invariants
         run: >-
@@ -60,3 +63,6 @@ jobs:
           ./web/session
           ./runtime/scheduler
           ./tests/soak
+
+      - name: Run soak race invariants
+        run: go test -race -count=1 -timeout 5m ./tests/soak

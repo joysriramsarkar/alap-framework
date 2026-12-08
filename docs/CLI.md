@@ -33,7 +33,7 @@ alap fmt                  format all .nil files
 alap test                 run tests
 alap repl                 interactive REPL
 alap lsp                  run the language server
-alap pm <subcommand>      package manager (install, add, remove, list)
+alap pm <subcommand>      package manager (install, sync, verify, resolve, list, add, remove)
 alap add <pkg>            add a dependency
 alap clean                clean build artifacts
 alap version              print version
@@ -115,18 +115,35 @@ Starts the language server (`compiler/lsp`).
 
 ### `alap pm` / `alap add`
 
-Manage dependencies through `pkg/manager` (NilPM). Only
-`alap pm install` is wired up (other subcommands are rejected);
-`alap add <pkg>` adds a dependency. `Install` still leaves artifact integrity
-as `unresolved` when it has no resolved URL. The lower-level
-`InstallFromLock(ctx, registry)` downloads resolved artifacts, verifies
-SHA-256/SRI integrity, and atomically caches them.
+Manage dependencies through `pkg/manager` (NilPM):
 
-The standalone package layer also provides strict semver constraints, a signed
-registry-index format with transitive resolution, Ed25519 trust stores, safe
-tar.gz extraction, and atomic `PackageInstaller`. These APIs are not yet wired
-into the CLI; public registry discovery/authentication and trust-root
-distribution are not implemented.
+```text
+alap pm install
+alap pm install --locked [--cache-dir DIR] [--extract] [--install-dir DIR]
+alap pm sync [--cache-dir DIR] [--extract] [--install-dir DIR]
+alap pm verify [--cache-dir DIR]
+alap pm resolve --index <url|file> [--trust-store FILE] [--signature SIG]
+                [--write] [--max-steps N] [pkg@constraint ...]
+alap pm list
+alap pm add <name> [constraint]
+alap pm add --version <constraint> <name>
+alap pm remove <name>
+```
+
+- `install` keeps the honest lockfile behaviour; entries without a resolved
+  artifact remain `unresolved`.
+- `install --locked` / `sync` verify `alap.lock`, download resolved artifacts,
+  check SHA-256/SRI, atomically cache, and optionally extract.
+- `verify` checks the lockfile and cached digests without network access.
+- `resolve` loads a local/HTTP registry index, verifies a detached Ed25519
+  signature when a trust store/signature is supplied, and runs the bounded
+  backtracking solver. It writes the lockfile only with `--write`.
+- `add`/`remove` edit only the dependency block atomically and validate names
+  and constraints.
+
+Public registry discovery/authentication, trust-root distribution/rotation,
+package lifecycle hooks, and cross-process cache locking are not implemented.
+Package code is never executed.
 
 ---
 

@@ -1,0 +1,146 @@
+name: iOS scaffold build
+
+# Separate, non-hermetic workflow: it installs XcodeGen and compiles the
+# generated Xcode project for the iOS Simulator. It is unsigned (no signing,
+# no device) and only proves the scaffold compiles/packages; the generated app
+# shows fallback UIKit UI and does not execute NABC bytecode yet.
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+    branches: [ master, main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generated-ios-scaffold:
+    name: Generated iOS scaffold (xcodebuild simulator, unsigned)
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout canonical NilLang dependency
+        uses: actions/checkout@v4
+        with:
+          repository: joysriramsarkar/nilLang
+          path: nilLang-dep
+
+      - name: Setup canonical NilLang sibling
+        shell: bash
+        run: |
+          mkdir -p ../nilLang
+          cp -R nilLang-dep/* ../nilLang/
+          rm -rf nilLang-dep
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.0'
+          cache: true
+
+      - name: Install XcodeGen
+        shell: bash
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Show Xcode toolchain
+        shell: bash
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes
+
+      - name: Build alap CLI
+        run: GOWORK=off go build -trimpath -o bin/alap ./cmd/nil
+
+      - name: Validate iOS generator and scaffold checks
+        run: GOWORK=off go test -race ./platform/ios -count=1
+
+      - name: Vet iOS adapter
+        run: GOWORK=off go vet ./platform/ios
+
+      - name: Generate iOS scaffold
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="${RUNNER_TEMP}/alap-ios-scaffold"
+          rm -rf "$WORK"
+          mkdir -p "$WORK/src"
+
+          cat > "$WORK/alap.yaml" <<'YAML'
+          name: AlapIOSScaffold
+          version: 0.1.0
+          entry: src/main.nil
+          YAML
+
+          cat > "$WORK/src/main.nil" <<'NIL'
+          fn main() -> Void {
+              print("Hello from the Alap iOS scaffold")
+          }
+          NIL
+
+          (cd "$WORK" && "${GITHUB_WORKSPACE}/bin/alap" build ios)
+
+          PROJECT="$WORK/build/ios"
+          APP="AlapIOSScaffold"
+
+          test -f "$PROJECT/project.yml"
+          test -f "$PROJECT/ios/${APP}/AlapViewController.swift"
+          test -f "$PROJECT/ios/${APP}/AppDelegate.swift"
+          test -f "$PROJECT/ios/${APP}/AlapBridge.h"
+          test -f "$PROJECT/ios/${APP}/AlapBridge.m"
+          test -f "$PROJECT/ios/${APP}/Alap-Bridging-Header.h"
+          test -f "$PROJECT/ios/${APP}/Info.plist"
+          test -s "$PROJECT/ios/${APP}/Assets/main.nabc"
+
+          plutil -lint "$PROJECT/ios/${APP}/Info.plist"
+
+      - name: Generate Xcode project with XcodeGen
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROJECT="${RUNNER_TEMP}/alap-ios-scaffold/build/ios"
+          cd "$PROJECT"
+          xcodegen generate
+          test -f AlapIOSScaffold.xcodeproj/project.pbxproj
+          xcodebuild -list -project AlapIOSScaffold.xcodeproj
+
+      - name: Build for iOS Simulator (unsigned)
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROJECT="${RUNNER_TEMP}/alap-ios-scaffold/build/ios"
+          cd "$PROJECT"
+          set -o pipefail
+          xcodebuild \
+            -project AlapIOSScaffold.xcodeproj \
+            -scheme AlapIOSScaffold \
+            -sdk iphonesimulator \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$PROJECT/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee "$PROJECT/build.log"
+
+          APP_PATH="$PROJECT/DerivedData/Build/Products/Debug-iphonesimulator/AlapIOSScaffold.app"
+          test -d "$APP_PATH"
+          test -x "$APP_PATH/AlapIOSScaffold"
+          test -f "$APP_PATH/main.nabc"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist" | grep -qx "io.alap.app"
+
+      - name: Upload xcodebuild log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: alap-ios-scaffold-build-log
+          path: ${{ runner.temp }}/alap-ios-scaffold/build/ios/build.log
+          if-no-files-found: warn

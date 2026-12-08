@@ -151,66 +151,20 @@ func lockEntryUsable(prev PackageLock, constraint, fallbackVersion string) bool 
 	return err == nil && version.MatchesConstraint(constraint)
 }
 
-// Add appends a new dependency to nilx.yaml and runs install.
+// Add validates and inserts a dependency into the manifest, then runs install.
 func (m *Manager) Add(pkgName, versionConstraint string) error {
-	if versionConstraint == "" {
-		versionConstraint = "^0.1.0"
-	}
-
-	manifestPath := m.ManifestPath()
-	content, err := os.ReadFile(manifestPath)
-	if err != nil {
-		content = []byte("name: my-app\nversion: 0.1.0\ndependencies:\n")
-	}
-
-	lines := strings.Split(string(content), "\n")
-	var newLines []string
-	inDep := false
-	added := false
-
-	for _, l := range lines {
-		if strings.HasPrefix(strings.TrimSpace(l), "dependencies:") {
-			inDep = true
-			newLines = append(newLines, l)
-			newLines = append(newLines, fmt.Sprintf("  %s: %q", pkgName, versionConstraint))
-			added = true
-			continue
-		}
-		newLines = append(newLines, l)
-	}
-
-	if !inDep || !added {
-		newLines = append(newLines, "dependencies:", fmt.Sprintf("  %s: %q", pkgName, versionConstraint))
-	}
-
-	if err := os.WriteFile(manifestPath, []byte(strings.Join(newLines, "\n")), 0644); err != nil {
+	if err := m.AddDependency(pkgName, versionConstraint); err != nil {
 		return err
 	}
-
 	return m.Install()
 }
 
-// Remove deletes a dependency from nilx.yaml and updates alap.lock.
+// Remove validates and deletes a dependency from the manifest, then updates
+// the lockfile.
 func (m *Manager) Remove(pkgName string) error {
-	manifestPath := m.ManifestPath()
-	content, err := os.ReadFile(manifestPath)
-	if err != nil {
+	if err := m.RemoveDependency(pkgName); err != nil {
 		return err
 	}
-
-	lines := strings.Split(string(content), "\n")
-	var newLines []string
-	for _, l := range lines {
-		if strings.Contains(l, pkgName+":") {
-			continue
-		}
-		newLines = append(newLines, l)
-	}
-
-	if err := os.WriteFile(manifestPath, []byte(strings.Join(newLines, "\n")), 0644); err != nil {
-		return err
-	}
-
 	return m.Install()
 }
 
@@ -284,26 +238,51 @@ func parseDependencies(yamlContent string) map[string]string {
 	deps := make(map[string]string)
 	lines := strings.Split(yamlContent, "\n")
 	inDep := false
+	depIndent := -1
 
-	for _, l := range lines {
-		trimmed := strings.TrimSpace(l)
-		if strings.HasPrefix(trimmed, "dependencies:") {
-			inDep = true
+	for _, raw := range lines {
+		line := strings.TrimSuffix(raw, "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || isManifestComment(trimmed) {
 			continue
 		}
-		if inDep {
-			if strings.HasPrefix(l, "  ") && strings.Contains(trimmed, ":") {
-				parts := strings.SplitN(trimmed, ":", 2)
-				if len(parts) == 2 {
-					name := strings.TrimSpace(parts[0])
-					ver := strings.Trim(strings.TrimSpace(parts[1]), "\"'")
-					if name != "" && ver != "" && name != "{}" {
-						deps[name] = ver
-					}
-				}
-			} else if !strings.HasPrefix(l, " ") && trimmed != "" {
-				inDep = false
+		indent := leadingSpaces(line)
+
+		if !inDep {
+			if indent != 0 {
+				continue
 			}
+			key, value, ok := splitManifestField(trimmed)
+			if !ok || parseManifestScalar(key) != "dependencies" {
+				continue
+			}
+			value = stripManifestInlineComment(value)
+			if value != "" && value != "{}" {
+				continue
+			}
+			inDep = true
+			depIndent = -1
+			continue
+		}
+
+		if indent == 0 {
+			inDep = false
+			continue
+		}
+		if depIndent < 0 {
+			depIndent = indent
+		}
+		if indent != depIndent {
+			continue
+		}
+		key, value, ok := splitManifestField(trimmed)
+		if !ok {
+			continue
+		}
+		name := parseManifestScalar(key)
+		ver := parseManifestScalar(stripManifestInlineComment(value))
+		if name != "" && ver != "" && name != "{}" {
+			deps[name] = ver
 		}
 	}
 	return deps

@@ -29,8 +29,9 @@ var runtimeSymbols = []string{
 
 // ValidateProject performs generated-project + JNI consistency checks without
 // requiring an Android SDK. It checks the Gradle files, manifest, CMake/NDK
-// wiring, JNI symbol names, the build-only runtime stub, assets and ABI prefix;
-// a real Gradle/NDK/device build remains a separate toolchain gate.
+// wiring, JNI symbol names, the build-only runtime stub, assets, the
+// instrumentation runner/test source and stable fallback test markers; a real
+// Gradle/NDK/device build remains a separate toolchain gate.
 func ValidateProject(root string) error {
 	required := []string{
 		"settings.gradle.kts",
@@ -50,6 +51,7 @@ func ValidateProject(root string) error {
 		"app/src/main/res/values/strings.xml",
 		"app/src/main/res/values/styles.xml",
 		"app/src/main/res/drawable/ic_launcher.xml",
+		"app/src/androidTest/java/io/alap/app/AlapActivityTest.kt",
 	}
 	for _, name := range required {
 		full := filepath.Join(root, filepath.FromSlash(name))
@@ -148,6 +150,10 @@ func ValidateProject(root string) error {
 	if err != nil {
 		return err
 	}
+	androidTestText, err := read("app/src/androidTest/java/io/alap/app/AlapActivityTest.kt")
+	if err != nil {
+		return err
+	}
 
 	// Gradle namespace / Kotlin package / JNI prefix must all agree.
 	nsMatch := namespaceRe.FindStringSubmatch(appBuild)
@@ -191,6 +197,12 @@ func ValidateProject(root string) error {
 		{"app NDK version", appBuild, `ndkVersion = "27.0.12077973"`},
 		{"app CMake path", appBuild, `path = file("src/main/cpp/CMakeLists.txt")`},
 		{"app CMake version", appBuild, `version = "3.22.1"`},
+		{"app instrumentation runner", appBuild, `testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"`},
+		{"app androidTest core", appBuild, `androidTestImplementation("androidx.test:core:1.6.1")`},
+		{"app androidTest runner", appBuild, `androidTestImplementation("androidx.test:runner:1.6.2")`},
+		{"app androidTest rules", appBuild, `androidTestImplementation("androidx.test:rules:1.6.1")`},
+		{"app androidTest ext junit", appBuild, `androidTestImplementation("androidx.test.ext:junit:1.2.1")`},
+		{"app androidTest espresso", appBuild, `androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")`},
 
 		{"manifest application", manifest, "<application"},
 		{"manifest activity", manifest, `android:name=".AlapActivity"`},
@@ -205,6 +217,16 @@ func ValidateProject(root string) error {
 		{"Kotlin asset", kotlinText, `assets.open(ASSET_NAME)`},
 		{"Kotlin asset name", kotlinText, `ASSET_NAME = "main.nabc"`},
 		{"Kotlin fallback message", kotlinText, "build-only stub"},
+		{"Kotlin title marker", kotlinText, `const val TITLE_MARKER = "alap_scaffold_title"`},
+		{"Kotlin fallback marker", kotlinText, `const val FALLBACK_MARKER = "alap_scaffold_fallback_status"`},
+		{"Kotlin title tag", kotlinText, "tag = TITLE_MARKER"},
+		{"Kotlin fallback tag", kotlinText, "tag = FALLBACK_MARKER"},
+
+		{"androidTest runner", androidTestText, "@RunWith(AndroidJUnit4::class)"},
+		{"androidTest launches activity", androidTestText, "ActivityScenario.launch(AlapActivity::class.java)"},
+		{"androidTest title marker", androidTestText, "AlapActivity.TITLE_MARKER"},
+		{"androidTest fallback marker", androidTestText, "AlapActivity.FALLBACK_MARKER"},
+		{"androidTest fallback text", androidTestText, "build-only stub"},
 
 		{"JNI include nilabi", cText, `#include "nilabi.h"`},
 		{"JNI runtime create", cText, "alap_runtime_create"},

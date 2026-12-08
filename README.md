@@ -93,7 +93,7 @@ alap-framework/
 │   ├── scheduler/      # Cooperative task scheduler
 │   └── vm/             # Stack-based NABC bytecode virtual machine
 ├── stdlib/             # crypto, database, fs, json, log, math, net, time
-├── ui/                 # Declarative UI engine (engine, layout, state, render, a11y, theme, widgets, animation)
+├── ui/                 # Declarative UI engine (engine, layout, state, render, a11y, bridge, theme, widgets, animation)
 ├── web/                # HTTP server, router, middleware, sessions, forms, SSR, SSE, WebSocket
 ├── examples/           # calculator, counter, hello, pos, social, todo, web-app
 ├── tests/              # End-to-end integration tests + tests/soak benchmarks

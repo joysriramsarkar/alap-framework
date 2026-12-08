@@ -1,9 +1,9 @@
-name: Android scaffold build
+name: Android scaffold build and emulator smoke test
 
-# Separate, non-hermetic workflow: it downloads the Android SDK/NDK/CMake and
-# Gradle to compile the generated scaffold APK. Normal CI remains hermetic.
-# The generated APK shows the fallback scaffold UI; it is not proof of a
-# working NilLang Android runtime.
+# Separate, non-hermetic workflow: it downloads the Android SDK/NDK/CMake,
+# Gradle, and an API 35 emulator to compile and launch the generated scaffold
+# APK. Normal CI remains hermetic. The generated APK shows the fallback
+# scaffold UI; it is not proof of a working NilLang Android runtime.
 
 on:
   push:
@@ -17,9 +17,9 @@ permissions:
 
 jobs:
   generated-android-scaffold:
-    name: Generated Android scaffold (assembleDebug)
+    name: Generated Android scaffold (assembleDebug + emulator smoke test)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -81,7 +81,7 @@ jobs:
       - name: Vet Android adapter
         run: GOWORK=off go vet ./platform/android
 
-      - name: Generate scaffold and run gradle :app:assembleDebug
+      - name: Generate scaffold and run gradle :app:assembleDebug + :app:assembleDebugAndroidTest
         shell: bash
         run: |
           set -euo pipefail
@@ -103,13 +103,16 @@ jobs:
           test -f "$PROJECT/app/src/main/cpp/alap_runtime_stub.c"
           test -s "$PROJECT/app/src/main/assets/main.nabc"
           test -f "$PROJECT/gradle/wrapper/gradle-wrapper.properties"
+          test -f "$PROJECT/app/src/androidTest/java/io/alap/app/AlapActivityTest.kt"
 
           # local.properties is toolchain state, never part of the scaffold.
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > "$PROJECT/local.properties"
 
           cd "$PROJECT"
-          gradle :app:assembleDebug --no-daemon --stacktrace --warning-mode all
+          gradle :app:assembleDebug :app:assembleDebugAndroidTest \
+            --no-daemon --stacktrace --warning-mode all
           ls -l app/build/outputs/apk/debug/
+          ls -l app/build/outputs/apk/androidTest/debug/
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
@@ -117,3 +120,48 @@ jobs:
           name: alap-android-scaffold-debug-apk
           path: ${{ runner.temp }}/alap-android-scaffold/build/android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Upload androidTest APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: alap-android-scaffold-androidtest-apk
+          path: ${{ runner.temp }}/alap-android-scaffold/build/android/app/build/outputs/apk/androidTest/debug/*.apk
+          if-no-files-found: error
+
+      - name: Enable KVM for the emulator
+        shell: bash
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run instrumented scaffold smoke test on API 35 emulator
+        uses: ReactiveCircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: >-
+            -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+            -camera-back none -camera-front none
+          working-directory: ${{ runner.temp }}/alap-android-scaffold/build/android
+          script: |
+            set -euo pipefail
+            # connectedDebugAndroidTest installs the app + test APK, runs the
+            # runner and exits non-zero on assertion/failure, so the job fails
+            # visibly instead of reporting a false pass.
+            gradle :app:connectedDebugAndroidTest \
+              --no-daemon --stacktrace --warning-mode all
+
+      - name: Upload instrumented test output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: alap-android-scaffold-instrumented-output
+          path: |
+            ${{ runner.temp }}/alap-android-scaffold/build/android/app/build/outputs/androidTest-results/
+            ${{ runner.temp }}/alap-android-scaffold/build/android/app/build/reports/androidTests/
+          if-no-files-found: ignore

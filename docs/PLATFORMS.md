@@ -95,20 +95,31 @@ The generated native code includes a clearly labelled **scaffold-only**
 `alap_runtime_stub.c` providing the declared `alap_runtime_*` JNI symbols; it
 returns empty UI JSON and does **not** execute NABC or render NilLang UI. The
 scaffold is validated to compile and package into a debug APK by
-`.github/workflows/android.yml`; emulator/device runtime testing and the real
-native runtime are still pending. `local.properties` is intentionally not
-generated; the toolchain supplies `sdk.dir`.
+`.github/workflows/android.yml`. That workflow also builds the instrumented test
+APK and runs an API 35 emulator smoke test asserting the explicit fallback UI
+(`Alap Android Scaffold` + build-only-stub status). It does not execute NABC or
+prove a real Android runtime. `local.properties` is intentionally not generated;
+the toolchain supplies `sdk.dir`.
 
 ---
 
 ## iOS (`platform/ios`)
 
-`GenerateProject` emits a Swift/Metal view hierarchy plus the embedded bytecode
-and a bridging header.
+`GenerateProject` emits a Swift/Metal view hierarchy, a clearly labelled
+scaffold-only Objective-C bridge, embedded bytecode, assets, `Info.plist`, and an
+XcodeGen `project.yml` with a shared scheme.
 
 ```bash
 alap build ios
+cd build/ios && xcodegen generate
+xcodebuild -project AlapApp.xcodeproj -scheme AlapApp \
+  -sdk iphonesimulator -configuration Debug \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
 ```
+
+`.github/workflows/ios.yml` runs XcodeGen and an unsigned simulator build on a
+macOS runner. The bridge returns empty UI JSON and does not execute NABC; signing,
+provisioning, simulator launch and device runtime tests remain pending.
 
 ---
 
@@ -157,8 +168,8 @@ versioned ABI.
 | Adapter | Maturity |
 |---------|----------|
 | Onuron | Functional prototype (host simulation); deny-by-default capabilities; signed legacy bundle |
-| Android | Scaffold Gradle/NDK project builds a debug APK in CI; native runtime is a stub; not device-tested |
-| iOS | Project generator; static consistency checks; not Xcode/device-tested |
+| Android | Scaffold Gradle/NDK APK + instrumented emulator smoke test in CI; native runtime is a stub |
+| iOS | XcodeGen project + unsigned simulator build in CI; native bridge is a stub |
 | Linux | Project generator; shell syntax + NABC runner checks; `appimagetool` test is environment-gated |
 | Web | Functional (routing/middleware/SSR/sessions); NABC host bundle, canonical Wasm is opt-in |
 

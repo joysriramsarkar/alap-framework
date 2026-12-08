@@ -19,10 +19,14 @@ CI is hermetic; live services are separate workflows:
   test against MySQL 8 (`-tags mysql_integration`, `TEST_MYSQL_DSN`).
 - `.github/workflows/platform-linux.yml` runs generated-project, shell-syntax
   and NABC-runner checks; `appimagetool` packaging is environment-gated.
-- `.github/workflows/android.yml` generates the scaffold and runs a real
-  `gradle :app:assembleDebug` with Android SDK/NDK; the native runtime is a stub.
-- `.github/workflows/soak.yml` runs benchmarks and bounded `-race` soak tests.
-  These are in-process microbenchmarks, not capacity proofs.
+- `.github/workflows/android.yml` generates the scaffold, builds APKs, and runs
+  an API 35 emulator instrumentation smoke test for the explicit fallback UI;
+  the native runtime is a stub.
+- `.github/workflows/ios.yml` runs XcodeGen + unsigned `xcodebuild` simulator
+  build on macOS; the native bridge is a stub.
+- `.github/workflows/soak.yml` runs microbenchmarks plus loopback HTTP/TLS/SSE/
+  WebSocket benchmarks, 10k-request and 100-client invariants. Still in-process,
+  not production capacity proof.
 
 CI (`.github/workflows/ci.yml`) runs, on Linux/macOS/Windows:
 
@@ -42,7 +46,7 @@ CI (`.github/workflows/ci.yml`) runs, on Linux/macOS/Windows:
 |------|-----------|
 | Compiler | `compiler/{lexer,parser,types,codegen,formatter,lsp,canonical}/*_test.go` |
 | Runtime | `runtime/{vm,actor,gc,scheduler}/*_test.go` |
-| UI | `ui/{engine,layout,render,state,theme,widgets,a11y}/*_test.go` |
+| UI | `ui/{engine,layout,render,state,theme,widgets,a11y,bridge,animation}/*_test.go` |
 | Web | `web/{router,middleware,session,server,ssr,sse,websocket,forms}/*_test.go` |
 | Data | `data/{orm,migration,db}/*_test.go` |
 | Platforms | `platform/{android,ios,linux,onuron,web}/*_test.go` |
@@ -69,10 +73,13 @@ Every package below is exercised by at least one test.
 | `runtime/actor` | ✅ |
 | `runtime/gc` | ✅ |
 | `runtime/scheduler` | ✅ |
+| `runtime/repl` | ✅ |
 | `ui/engine` | ✅ |
 | `ui/layout` | ✅ |
 | `ui/render` | ✅ |
 | `ui/a11y` | ✅ |
+| `ui/bridge` | ✅ |
+| `ui/animation` | ✅ |
 | `ui/state` | ✅ |
 | `ui/theme` | ✅ |
 | `ui/widgets` | ✅ |
@@ -89,7 +96,14 @@ Every package below is exercised by at least one test.
 | `data/migration` | ✅ |
 | `stdlib/json` | ✅ |
 | `stdlib/math` | ✅ |
+| `stdlib/crypto` | ✅ |
+| `stdlib/database` | ✅ |
+| `stdlib/fs` | ✅ |
+| `stdlib/log` | ✅ |
+| `stdlib/net` | ✅ |
+| `stdlib/time` | ✅ |
 | `pkg/manager` | ✅ |
+| `cmd/nil` | ✅ |
 | `platform/android` | ✅ |
 | `platform/ios` | ✅ |
 | `platform/linux` | ✅ |
@@ -100,11 +114,8 @@ Every package below is exercised by at least one test.
 
 | Package | Why |
 |---------|-----|
-| `cmd/{nil,nilc,nills}` | CLI entry points; exercised indirectly via `tests/`. |
+| `cmd/{nilc,nills}` | Compiler/LSP entry points; exercised indirectly. `cmd/nil` has direct tests. |
 | `compiler/ast` | Pure data types (nodes), no behaviour. |
-| `runtime/repl` | Interactive loop; needs a scripted stdin harness. |
-| `stdlib/{crypto,database,fs,log,net,time}` | Library bindings; exercised through the VM. |
-| `ui/animation` | Easing/interpolation helpers; no tests yet. |
 | `platform/onuron/{nilbus,nilhal,nilui}` | Host-hardware shims; only meaningful on a real device. |
 | `examples/{calculator,counter,hello,web-app}` | Sample source; `examples/pos` has tests. |
 

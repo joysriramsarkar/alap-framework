@@ -114,6 +114,7 @@ snippets, plus `:` commands.
 | `ui/state` | Reactive primitives. `Signal` (`Get`/`Set`/`Subscribe`), `Store`, and a `Reconciler` that diffs old/new trees into mutations. |
 | `ui/render` | Software rasteriser (`Canvas`, `DrawRect`, `DrawRoundedRect`, gradients, hex colour parsing) plus a `Renderer` abstraction with a reference `SoftwareRenderer`. |
 | `ui/a11y` | Accessibility semantics groundwork: node extraction, role inference/overrides, validation (IDs, headings, focus links/cycles), deterministic focus traversal, action dispatcher and bounded live-region announcements. No platform screen-reader bridge. |
+| `ui/bridge` | Render-tree interoperability: bidirectional `engine.WidgetNode` ↔ canonical NilLang `VNode`, stable JSON, depth/node/size bounds, cycle detection. Render-tree bridge only; it does not compile legacy `component/build` syntax. |
 | `ui/theme` | `LightTheme()` / `DarkTheme()` colour palettes and tokens. |
 | `ui/widgets` | Builder helpers: `Column`, `Row`, `Text`, `Button`, `TextInput`, `Image`, `Card`, `Divider`, `Spacer`, `Switch`. |
 | `ui/animation` | Easing functions (`Linear`, `EaseInQuad`, `EaseOutQuad`, `EaseInOutCubic`, `Spring`) and `Interpolate`. |
@@ -162,8 +163,11 @@ artifacts can be downloaded, SHA-256/SRI verified, atomically cached and
 installed via `InstallFromLock`. The standalone package layer adds strict semver
 constraints, a signed registry-index format with transitive resolution,
 Ed25519 trust stores, and safe tar.gz extraction/atomic package installation.
-Public registry discovery/authentication, trust-root distribution and CLI
-wiring of the new resolver are still pending.
+`alap pm` now exposes `install --locked`, `sync`, `verify`, `resolve`, `list`,
+`add` and `remove`; `resolve` uses a bounded backtracking solver and can verify a
+signed index against a supplied Ed25519 trust store. Public registry
+discovery/authentication, trust-root distribution/rotation, lifecycle hooks and
+cross-process cache locking are still pending.
 
 ---
 
