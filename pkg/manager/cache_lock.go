@@ -357,6 +357,11 @@ func tryBreakStaleCacheLock(path string, staleAfter time.Duration, now time.Time
 	}
 
 	owner := cacheLockOwnerFromBytes(readCacheLockFile(path))
+	if owner == "" {
+		// A lock we cannot identify is not safe to break. Wait for its owner or
+		// for a later stale sweep.
+		return false, nil
+	}
 	quarantine, err := cacheLockOwnerToken("")
 	if err != nil {
 		return false, err
@@ -373,8 +378,10 @@ func tryBreakStaleCacheLock(path string, staleAfter time.Duration, now time.Time
 	quarantineInfo, statErr := os.Stat(quarantinePath)
 	quarantineOwner := cacheLockOwnerFromBytes(readCacheLockFile(quarantinePath))
 	fresh := statErr != nil || now.Sub(quarantineInfo.ModTime()) < staleAfter
-	sameFile := statErr == nil && os.SameFile(info, quarantineInfo) && owner == quarantineOwner
-	if fresh || !sameFile {
+	// Compare ownership rather than os.SameFile: Windows does not report a
+	// renamed file as the same file, even though the rename is atomic. The
+	// owner token is unique per acquisition, so a replacement cannot match it.
+	if fresh || quarantineOwner != owner {
 		// The file was refreshed or replaced between inspection and rename.
 		// Put it back without clobbering a newer lock, and keep polling.
 		restoreCacheLockFile(quarantinePath, path)
@@ -420,13 +427,6 @@ func restoreCacheLockFile(src, dst string) {
 }
 
 func releaseCacheLockFile(path, owner string) error {
-	info, err := os.Stat(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("release cache lock %s: %w", path, err)
-	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -456,10 +456,11 @@ func releaseCacheLockFile(path, owner string) error {
 		return fmt.Errorf("release cache lock %s: %w", path, err)
 	}
 
-	quarantineInfo, statErr := os.Stat(quarantinePath)
+	// Windows does not treat a renamed file as the same file (os.SameFile is
+	// false after a rename), so ownership is verified through the unique owner
+	// token written into the file instead.
 	quarantineData, readErr := os.ReadFile(quarantinePath)
-	if statErr == nil && readErr == nil && os.SameFile(info, quarantineInfo) &&
-		cacheLockOwnerFromBytes(quarantineData) == owner {
+	if readErr == nil && cacheLockOwnerFromBytes(quarantineData) == owner {
 		if err := os.Remove(quarantinePath); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("release cache lock %s: remove: %w", path, err)
 		}
