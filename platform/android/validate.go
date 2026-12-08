@@ -43,6 +43,7 @@ func ValidateProject(root string) error {
 		"app/proguard-rules.pro",
 		"app/src/main/AndroidManifest.xml",
 		"app/src/main/java/io/alap/app/AlapActivity.kt",
+		"app/src/main/java/io/alap/app/AlapAccessibility.kt",
 		"app/src/main/assets/main.nabc",
 		"app/src/main/cpp/CMakeLists.txt",
 		"app/src/main/cpp/alap_jni.c",
@@ -122,6 +123,10 @@ func ValidateProject(root string) error {
 	if err != nil {
 		return err
 	}
+	accessibilityText, err := read("app/src/main/java/io/alap/app/AlapAccessibility.kt")
+	if err != nil {
+		return err
+	}
 	cText, err := read("app/src/main/cpp/alap_jni.c")
 	if err != nil {
 		return err
@@ -167,6 +172,13 @@ func ValidateProject(root string) error {
 	}
 	if pkgMatch[1] != namespace {
 		return fmt.Errorf("android: Kotlin package %q does not match Gradle namespace %q", pkgMatch[1], namespace)
+	}
+	a11yPkgMatch := packageRe.FindStringSubmatch(accessibilityText)
+	if len(a11yPkgMatch) != 2 {
+		return fmt.Errorf("android: AlapAccessibility.kt has no package declaration")
+	}
+	if a11yPkgMatch[1] != namespace {
+		return fmt.Errorf("android: AlapAccessibility.kt package %q does not match Gradle namespace %q", a11yPkgMatch[1], namespace)
 	}
 	jniPrefix := "Java_" + strings.ReplaceAll(namespace, ".", "_") + "_AlapActivity_"
 
@@ -221,11 +233,25 @@ func ValidateProject(root string) error {
 		{"Kotlin fallback marker", kotlinText, `const val FALLBACK_MARKER = "alap_scaffold_fallback_status"`},
 		{"Kotlin title tag", kotlinText, "tag = TITLE_MARKER"},
 		{"Kotlin fallback tag", kotlinText, "tag = FALLBACK_MARKER"},
+		{"Kotlin accessibility label", kotlinText, "FALLBACK_A11Y_LABEL"},
+		{"Kotlin accessibility describe wiring", kotlinText, "AlapAccessibility.describe("},
+		{"Kotlin accessibility announce wiring", kotlinText, "AlapAccessibility.announce("},
+
+		{"accessibility scaffold label", accessibilityText, "SCAFFOLD ONLY"},
+		{"accessibility object", accessibilityText, "object AlapAccessibility"},
+		{"accessibility announce", accessibilityText, "AccessibilityEvent.TYPE_ANNOUNCEMENT"},
+		{"accessibility fallback event", accessibilityText, "AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED"},
+		{"accessibility enabled check", accessibilityText, "manager.isEnabled"},
+		{"accessibility describe", accessibilityText, "fun describe(view: View, label: String, hint: String? = null)"},
+		{"accessibility content description", accessibilityText, "contentDescription"},
+		{"accessibility important flag", accessibilityText, "IMPORTANT_FOR_ACCESSIBILITY_YES"},
+		{"accessibility live region helper", accessibilityText, "class AlapLiveRegion"},
 
 		{"androidTest runner", androidTestText, "@RunWith(AndroidJUnit4::class)"},
 		{"androidTest launches activity", androidTestText, "ActivityScenario.launch(AlapActivity::class.java)"},
 		{"androidTest title marker", androidTestText, "AlapActivity.TITLE_MARKER"},
 		{"androidTest fallback marker", androidTestText, "AlapActivity.FALLBACK_MARKER"},
+		{"androidTest accessibility label", androidTestText, "AlapActivity.FALLBACK_A11Y_LABEL"},
 		{"androidTest fallback text", androidTestText, "build-only stub"},
 
 		{"JNI include nilabi", cText, `#include "nilabi.h"`},
@@ -252,6 +278,14 @@ func ValidateProject(root string) error {
 	for _, check := range checks {
 		if !strings.Contains(check.content, check.substring) {
 			return fmt.Errorf("android: %s check failed; missing %q", check.name, check.substring)
+		}
+	}
+
+	// Accessibility hooks use in-process platform APIs only; they must not
+	// require a privileged accessibility-service permission.
+	for _, forbidden := range []string{"BIND_ACCESSIBILITY_SERVICE", "android.permission.ACCESSIBILITY"} {
+		if strings.Contains(manifest, forbidden) {
+			return fmt.Errorf("android: AndroidManifest.xml must not require %q", forbidden)
 		}
 	}
 

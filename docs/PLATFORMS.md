@@ -51,6 +51,43 @@ with `SetCapabilityProvider`, or call `GrantCapabilities` from trusted host code
 explicit provider and fails closed. `RevokeCapability` records a local deny
 override that wins over a permissive provider.
 
+### Canonical `.nilax` bundle bridge
+
+The canonical NilLang bundle is a ZIP containing `manifest.json` and
+`bytecode/main.nabc` (owned by `nilLang/pkg/bundle`). `platform/onuron` now
+produces and reads that format:
+
+```go
+err := onuron.PackageCanonicalNilax("build/app.nilax", bytecode,
+    onuron.CanonicalNilaxOptions{
+        Name:      "my-app",
+        Version:   "1.0.0",
+        Targets:   []string{"onuron"},
+        BuildTime: fixedTime, // optional: byte-identical reproducible builds
+    })
+
+manifest, files, err := onuron.ReadCanonicalNilax("build/app.nilax")
+err = onuron.VerifyCanonicalNilax("build/app.nilax")
+```
+
+`PackageCanonicalProject` generates the inspectable Onuron project tree and then
+packages the same bytecode. `AddFiles` accepts only explicit, clean, slash-
+separated bundle paths; no directory is walked implicitly.
+
+The old gzip-tar Ed25519 format remains **import-only**:
+
+```go
+manifest, err := onuron.ImportLegacyNilax("old/app.nilax", "new/app.nilax",
+    publicKey, onuron.CanonicalNilaxOptions{Name: "my-app"})
+```
+
+With a non-nil public key the legacy signature is verified first. Import locates
+`bin/main.nabc`, `main.nabc`, or `bytecode/main.nabc`, validates every member
+name, and copies only the bytecode plus a new canonical manifest. Legacy scripts,
+services, resources, `MANIFEST`, and `SIGNATURE` are not copied. Passing a nil
+public key permits an unsigned import and should only be used for already-
+trusted input.
+
 `NilRTProvider` is an RPC-backed provider over `nilbus`:
 
 ```go
@@ -151,6 +188,29 @@ emit canonical NilLang WebAssembly (`app.wasm`, WAT, `nil_runtime.js`,
 opt-in canonical path, not what `alap build web` produces today. The server-side
 runtime logic lives in `web/*` (see [`WEB.md`](./WEB.md)).
 
+### Browser accessibility adapter
+
+`platform/web` projects the backend-independent `ui/a11y` tree to ARIA HTML and
+delivers live-region announcements:
+
+```go
+semantic := a11y.Extract(widgetTree)
+html := web.RenderAccessibleHTML(semantic)
+page := web.RenderAccessiblePage("My App", semantic, nil)
+```
+
+`LiveRegionHTML` supplies the polite/assertive regions and `A11yRuntimeJS`
+defines `window.AlapA11y.announce(text, politeness)` and
+`window.AlapA11y.connect(eventSourceURL)`. Delivery has two modes:
+
+- `web.NewSSESink(events)` implements `a11y.Sink` and emits one `a11y` SSE event
+  per announcement; `A11yRuntimeJS().connect("/a11y/events")` receives them.
+- `web.BrowserSink(w)` writes escaped inline `AlapA11y.announce(...)` calls for
+  server-rendered/streamed pages.
+
+This is real browser ARIA/live-region support, not a direct screen-reader API
+binding. Native mobile bridges are separate.
+
 ---
 
 ## Native embedding
@@ -167,11 +227,11 @@ versioned ABI.
 
 | Adapter | Maturity |
 |---------|----------|
-| Onuron | Functional prototype (host simulation); deny-by-default capabilities; signed legacy bundle |
-| Android | Scaffold Gradle/NDK APK + instrumented emulator smoke test in CI; native runtime is a stub |
-| iOS | XcodeGen project + unsigned simulator build in CI; native bridge is a stub |
+| Onuron | Functional prototype (host simulation); deny-by-default capabilities; canonical `.nilax` ZIP output + legacy import-only |
+| Android | Scaffold Gradle/NDK APK + instrumented emulator smoke test in CI; native accessibility hooks; runtime is a stub |
+| iOS | XcodeGen project + unsigned simulator build in CI; native accessibility hooks; runtime is a stub |
 | Linux | Project generator; shell syntax + NABC runner checks; `appimagetool` test is environment-gated |
-| Web | Functional (routing/middleware/SSR/sessions); NABC host bundle, canonical Wasm is opt-in |
+| Web | Functional (routing/middleware/SSR/sessions); ARIA/live-region a11y adapter; NABC host bundle, canonical Wasm is opt-in |
 
 Hardware backends are represented but **not production-ready**. See the
 ecosystem maturity map in `onuron_project/docs/ECOSYSTEM_MATURITY.md`.

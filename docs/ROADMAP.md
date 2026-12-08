@@ -85,9 +85,15 @@ in the `nilLang` repository. Alap should therefore:
         arrows, Enter/Space, Escape and text-entry Backspace mapped to focus or
         actions; labeled-focus announcements; batched `Sink` delivery with
         error requeue; `-race` tests.
-  - [ ] Native platform screen-reader bridge (an adapter must implement `Sink`
-        and translate native key/focus events); real announcement delivery on
-        Android/iOS/desktop.
+  - [x] Browser adapter (`platform/web`): ARIA HTML projection, polite/assertive
+        live regions, `window.AlapA11y` runtime, SSE `Sink`, and inline
+        `BrowserSink`; escaping/role/state tests.
+  - [x] Generated Android/iOS scaffolds ship native accessibility helpers
+        (`AlapAccessibility.kt`/`.swift`) with fallback-screen labels and
+        announcement hooks, validated by generator tests.
+  - [ ] Full native runtime screen-reader bridge: translate the semantic tree,
+        focus order, and live regions on Android/iOS/desktop; device-level
+        screen-reader tests.
 
 ## Milestone 4 — Convergence on canonical NilLang
 
@@ -132,6 +138,11 @@ legacy pipeline by default.
   - [x] Android scaffold Gradle/NDK project builds APKs in CI, with an API 35
         emulator instrumentation smoke test of the explicit fallback UI.
   - [x] iOS XcodeGen project + unsigned `xcodebuild` simulator build in CI.
+  - [x] Native scaffold accessibility hooks: Android `AlapAccessibility`
+        (announcements, content descriptions, live regions) and iOS
+        `AlapAccessibility` (VoiceOver announcements, labelled fallback
+        controls); generator validation and tests. These are scaffold hooks,
+        not a runtime tree bridge.
   - [ ] Real Android/iOS native runtime execution, signing/provisioning,
         simulator launch/device runtime tests.
 - [~] Onuron adapter against the real `nilhal`/`nilui`/`nilbus`.
@@ -144,9 +155,13 @@ legacy pipeline by default.
 - [x] Linux packaging smoke tests in CI (generated project, shell syntax, NABC
       runner, optional `appimagetool`). Real AppImage/Flatpak release builds
       remain environment-gated.
-- [x] Signed Alap `.nilax` bundle output (legacy gzip-tar + SHA-256 + Ed25519):
-      `PackageNilax`, `PackageGeneratedProject`, `VerifyNilax`. This is **not**
-      the canonical NilLang `.nilax` ZIP format; see `CONVERGENCE.md` §2.
+- [x] Canonical NilLang `.nilax` ZIP bridge: `PackageCanonicalNilax`,
+      `PackageCanonicalProject`, `ReadCanonicalNilax`, `VerifyCanonicalNilax`
+      (ZIP `manifest.json` + `bytecode/main.nabc`, reproducible `BuildTime`,
+      explicit `AddFiles`). Legacy signed gzip-tar remains import-only via
+      `ImportLegacyNilax` (`PackageNilax`, `PackageGeneratedProject`,
+      `VerifyNilax`). CLI default packaging and the UI-IR `.nilax` JSON naming
+      question remain open; see `CONVERGENCE.md` §2/§6.
 
 ## Milestone 6 — Web & data hardening
 

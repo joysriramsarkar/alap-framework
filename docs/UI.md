@@ -142,7 +142,12 @@ _, _ = bridge.Flush(ctx)
 
 A real platform screen reader still needs a native adapter that implements
 `Sink`, translates native key/focus events into `a11y.KeyEvent`, and moves the
-native focus ring. No such adapter ships in this repository.
+native focus ring. The browser adapter ships in `platform/web`:
+`RenderAccessibleHTML`/`RenderAccessiblePage` emit ARIA HTML and live regions,
+`SSESink` streams announcements to `window.AlapA11y.connect`, and `BrowserSink`
+writes inline announcements. Generated Android/iOS scaffolds contain native
+announcement helpers (`AlapAccessibility`) that the host app can call; they are
+scaffold hooks, not a full runtime screen-reader bridge.
 
 ## Reference POS app
 

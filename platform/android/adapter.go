@@ -241,6 +241,12 @@ class AlapActivity : Activity() {
         const val TITLE_MARKER = "alap_scaffold_title"
         const val FALLBACK_MARKER = "alap_scaffold_fallback_status"
 
+        // Native accessibility hooks for the scaffold fallback screen. These
+        // labels are consumed by AlapAccessibility; they do not imply that the
+        // NilLang runtime or a screen-reader bridge is running.
+        const val FALLBACK_A11Y_LABEL = "Alap scaffold fallback: native runtime not connected"
+        const val FALLBACK_A11Y_STATUS = "Alap scaffold shown. Native runtime not connected."
+
         init {
             try {
                 System.loadLibrary("alap_native")
@@ -293,6 +299,7 @@ class AlapActivity : Activity() {
             tag = TITLE_MARKER
         }
         rootContainer.addView(titleView)
+        AlapAccessibility.describe(titleView, "Alap Android Scaffold", "Scaffold title")
 
         loadAndRenderAlapApp()
     }
@@ -337,6 +344,9 @@ class AlapActivity : Activity() {
                     tag = FALLBACK_MARKER
                 }
                 rootContainer.addView(statusText)
+                AlapAccessibility.describe(statusText, FALLBACK_A11Y_LABEL)
+                AlapAccessibility.markLiveRegion(statusText)
+                AlapAccessibility.announce(this, FALLBACK_A11Y_STATUS)
             }
         } catch (e: Exception) {
             val errorText = TextView(this).apply {
@@ -345,6 +355,8 @@ class AlapActivity : Activity() {
                 setTextColor(Color.RED)
             }
             rootContainer.addView(errorText)
+            AlapAccessibility.describe(errorText, "Alap scaffold error", e.message)
+            AlapAccessibility.announce(this, "Alap scaffold error: " + e.message)
         }
     }
 
@@ -427,6 +439,131 @@ class AlapActivity : Activity() {
 }
 `
 
+	// 7b. AlapAccessibility.kt — native accessibility hooks for the scaffold.
+	// This is a thin wrapper over the Android platform APIs. It is NOT a
+	// screen-reader bridge for the Alap/NilLang runtime: the generated app still
+	// renders a fallback screen, not a semantic NilLang UI tree.
+	accessibilityKt := `package io.alap.app
+
+import android.content.Context
+import android.view.View
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
+
+/**
+ * Native accessibility hooks for the generated Alap Android scaffold.
+ *
+ * SCAFFOLD ONLY: this helper lets the fallback screen expose a label and post
+ * announcements through the Android platform APIs. It is NOT the Alap runtime
+ * accessibility bridge: it does not render the Alap/NilLang semantic tree or
+ * translate ui/a11y roles, labels and live regions yet.
+ */
+object AlapAccessibility {
+
+    /** Mirrors the ui/a11y.LivePoliteness values used by the Alap framework. */
+    const val POLITE = "polite"
+    const val ASSERTIVE = "assertive"
+
+    @JvmStatic
+    fun isEnabled(context: Context): Boolean {
+        val manager = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+        return manager?.isEnabled == true
+    }
+
+    /**
+     * Posts a screen-reader announcement. Returns false when accessibility is
+     * disabled, the text is blank, or the platform rejects the event. It never
+     * throws, so callers on the UI thread cannot crash when disabled.
+     */
+    @JvmStatic
+    @Suppress("DEPRECATION")
+    fun announce(context: Context, text: String, assertive: Boolean = false): Boolean {
+        if (text.isBlank()) {
+            return false
+        }
+        val manager = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+            ?: return false
+        if (!manager.isEnabled) {
+            return false
+        }
+
+        return try {
+            if (assertive) {
+                // Interrupt in-progress speech so assertive messages are heard
+                // immediately, matching ui/a11y.LiveAssertive semantics.
+                manager.interrupt()
+            }
+            send(manager, context, AccessibilityEvent.TYPE_ANNOUNCEMENT, text)
+            true
+        } catch (t: Throwable) {
+            // Fallback for platforms that reject announcement events.
+            try {
+                send(manager, context, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, text)
+                true
+            } catch (t2: Throwable) {
+                false
+            }
+        }
+    }
+
+    /**
+     * Marks a view as an accessibility element with a label and optional hint.
+     * This intentionally installs no delegate: it is a thin wrapper over
+     * contentDescription + importantForAccessibility.
+     */
+    @JvmStatic
+    fun describe(view: View, label: String, hint: String? = null) {
+        view.contentDescription = if (hint.isNullOrBlank()) label else "$label. $hint"
+        view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+    }
+
+    /**
+     * Marks a view as a live region so content updates can be announced.
+     * [assertive] mirrors ui/a11y.LiveAssertive.
+     */
+    @JvmStatic
+    fun markLiveRegion(view: View, assertive: Boolean = false) {
+        view.accessibilityLiveRegion = if (assertive) {
+            View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE
+        } else {
+            View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+    }
+
+    private fun send(
+        manager: AccessibilityManager,
+        context: Context,
+        eventType: Int,
+        text: String
+    ) {
+        val event = AccessibilityEvent.obtain(eventType)
+        event.packageName = context.packageName
+        event.className = "android.widget.TextView"
+        event.text.add(text)
+        manager.sendAccessibilityEvent(event)
+    }
+}
+
+/**
+ * Small convenience wrapper for a view-backed live region.
+ */
+class AlapLiveRegion(
+    private val context: Context,
+    private val view: View,
+    private val assertive: Boolean = false
+) {
+    init {
+        AlapAccessibility.markLiveRegion(view, assertive)
+    }
+
+    fun isEnabled(): Boolean = AlapAccessibility.isEnabled(context)
+
+    fun announce(text: String): Boolean =
+        AlapAccessibility.announce(context, text, assertive)
+}
+`
+
 	// 8. Instrumented smoke test: launches the scaffold activity and asserts the
 	// explicit fallback UI. This is deliberately not a NilLang runtime test.
 	androidTestKt := `package io.alap.app
@@ -435,6 +572,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.withContentDescription
 import androidx.test.espresso.matcher.ViewMatchers.withTagValue
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -463,6 +601,7 @@ class AlapActivityTest {
                 .check(matches(isDisplayed()))
             onView(withTagValue(equalTo(AlapActivity.FALLBACK_MARKER as Any)))
                 .check(matches(isDisplayed()))
+                .check(matches(withContentDescription(AlapActivity.FALLBACK_A11Y_LABEL)))
             onView(withText(containsString("build-only stub")))
                 .check(matches(isDisplayed()))
         }
@@ -793,6 +932,7 @@ local.properties
 		filepath.Join(appDir, "proguard-rules.pro"):            proguardRules,
 		filepath.Join(srcMain, "AndroidManifest.xml"):          manifest,
 		filepath.Join(javaPkgDir, "AlapActivity.kt"):           activityKt,
+		filepath.Join(javaPkgDir, "AlapAccessibility.kt"):      accessibilityKt,
 		filepath.Join(srcAndroidTest, "AlapActivityTest.kt"):   androidTestKt,
 		filepath.Join(cppDir, "CMakeLists.txt"):                cmakeLists,
 		filepath.Join(cppDir, "alap_jni.c"):                    jniC,

@@ -36,9 +36,10 @@ func New() *Adapter {
 func (a *Adapter) GenerateProject(outputDir string, bytecode []byte) error {
 	iosDir := filepath.Join(outputDir, "ios")
 	srcDir := filepath.Join(iosDir, a.AppName)
+	sourcesDir := filepath.Join(srcDir, "Sources")
 	assetsDir := filepath.Join(srcDir, "Assets")
 
-	dirs := []string{outputDir, iosDir, srcDir, assetsDir}
+	dirs := []string{outputDir, iosDir, srcDir, sourcesDir, assetsDir}
 	for _, d := range dirs {
 		if err := os.MkdirAll(d, 0755); err != nil {
 			return fmt.Errorf("failed creating directory %s: %w", d, err)
@@ -103,6 +104,7 @@ public class AlapViewController: UIViewController {
         NSLog("Alap iOS scaffold bridge UI JSON: \(uiJSON) (NABC execution pending)")
 
         renderFallbackUI()
+        AlapAccessibility.announce("Alap scaffold shown. Native runtime not connected.")
     }
 
     private func renderFallbackUI() {
@@ -111,6 +113,8 @@ public class AlapViewController: UIViewController {
         titleLabel.font = UIFont.systemFont(ofSize: 24, weight: .bold)
         titleLabel.textColor = UIColor(red: 0.09, green: 0.42, blue: 1.0, alpha: 1.0)
         titleLabel.textAlignment = .center
+        titleLabel.accessibilityIdentifier = "alap_scaffold_title"
+        AlapAccessibility.describe(titleLabel, label: "Alap iOS Scaffold", hint: "Scaffold title")
         stackView.addArrangedSubview(titleLabel)
 
         let subtitleLabel = UILabel()
@@ -119,6 +123,12 @@ public class AlapViewController: UIViewController {
         subtitleLabel.textColor = .darkGray
         subtitleLabel.textAlignment = .center
         subtitleLabel.numberOfLines = 0
+        subtitleLabel.accessibilityIdentifier = "alap_scaffold_fallback_status"
+        AlapAccessibility.describe(
+            subtitleLabel,
+            label: "Scaffold UI. NABC runtime not connected.",
+            hint: "Build-only scaffold. No NilLang UI is rendered."
+        )
         stackView.addArrangedSubview(subtitleLabel)
 
         let button = UIButton(type: .system)
@@ -128,6 +138,7 @@ public class AlapViewController: UIViewController {
         button.layer.cornerRadius = 8
         button.contentEdgeInsets = UIEdgeInsets(top: 12, left: 24, bottom: 12, right: 24)
         button.addTarget(self, action: #selector(handleButtonTap), for: .touchUpInside)
+        AlapAccessibility.describe(button, label: "Tap Me!", hint: "Scaffold button", traits: .button)
         stackView.addArrangedSubview(button)
     }
 
@@ -135,6 +146,62 @@ public class AlapViewController: UIViewController {
         let alert = UIAlertController(title: "Alap iOS", message: "Button tapped successfully!", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
         present(alert, animated: true)
+    }
+}
+`
+
+	// 1b. Sources/AlapAccessibility.swift — native accessibility hooks for the
+	// scaffold. This wraps UIKit accessibility APIs; it is not a full Alap
+	// runtime accessibility bridge and does not translate NilLang semantics.
+	accessibilitySwift := `// AlapAccessibility.swift — native accessibility hooks for the generated Alap iOS scaffold.
+//
+// SCAFFOLD ONLY: these helpers wrap UIKit accessibility APIs so the fallback
+// screen can expose a label and post announcements. They are NOT a full Alap
+// runtime accessibility bridge: the scaffold does not render the Alap/NilLang
+// semantic tree or translate ui/a11y roles and live regions yet.
+import UIKit
+
+enum AlapAccessibility {
+
+    /// Mirrors the ui/a11y.LivePoliteness values used by the Alap framework.
+    static let polite = "polite"
+    static let assertive = "assertive"
+
+    /// Posts a VoiceOver announcement.
+    ///
+    /// UIKit exposes no public announcement-priority API, so .announcement is
+    /// used for both polite and assertive text. The assertive flag is kept for
+    /// parity with ui/a11y.LiveAssertive and future platform support; it does
+    /// not currently change delivery. .screenChanged is deliberately avoided
+    /// because it also moves accessibility focus.
+    static func announce(_ text: String, assertive: Bool = false) {
+        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty else { return }
+        // Retain the parameter for ui/a11y parity even though UIKit has no
+        // public politeness control for announcements.
+        _ = assertive
+        UIAccessibility.post(notification: .announcement, argument: message)
+    }
+
+    /// Marks a view as an accessibility element with a label and optional hint.
+    ///
+    /// traits defaults to .staticText for untyped views, which is correct for
+    /// the fallback labels. Controls should pass their real trait such as
+    /// .button.
+    static func describe(
+        _ view: UIView,
+        label: String,
+        hint: String? = nil,
+        traits: UIAccessibilityTraits? = nil
+    ) {
+        view.isAccessibilityElement = true
+        view.accessibilityLabel = label
+        view.accessibilityHint = hint
+        if let traits = traits {
+            view.accessibilityTraits = traits
+        } else if view.accessibilityTraits.isEmpty {
+            view.accessibilityTraits = .staticText
+        }
     }
 }
 `
@@ -284,6 +351,8 @@ targets:
       - path: ios/%s
         excludes:
           - Info.plist
+          - Sources
+      - path: ios/%s/Sources
     settings:
       base:
         PRODUCT_NAME: %s
@@ -308,16 +377,17 @@ schemes:
     archive:
       config: Release
 `, a.AppName, a.MinVersion, a.MinVersion, a.AppName, a.MinVersion, a.AppName,
-		a.AppName, a.BundleID, a.AppName, a.AppName, a.AppName, a.AppName, a.AppName)
+		a.AppName, a.AppName, a.BundleID, a.AppName, a.AppName, a.AppName, a.AppName, a.AppName)
 
 	fileMap := map[string]string{
-		filepath.Join(srcDir, "AlapViewController.swift"): viewControllerSwift,
-		filepath.Join(srcDir, "AppDelegate.swift"):        appDelegateSwift,
-		filepath.Join(srcDir, "AlapBridge.h"):             bridgeH,
-		filepath.Join(srcDir, "AlapBridge.m"):             bridgeM,
-		filepath.Join(srcDir, "Alap-Bridging-Header.h"):   bridgingHeader,
-		filepath.Join(srcDir, "Info.plist"):               infoPlist,
-		filepath.Join(outputDir, "project.yml"):           projectYML,
+		filepath.Join(srcDir, "AlapViewController.swift"):           viewControllerSwift,
+		filepath.Join(srcDir, "Sources", "AlapAccessibility.swift"): accessibilitySwift,
+		filepath.Join(srcDir, "AppDelegate.swift"):                  appDelegateSwift,
+		filepath.Join(srcDir, "AlapBridge.h"):                       bridgeH,
+		filepath.Join(srcDir, "AlapBridge.m"):                       bridgeM,
+		filepath.Join(srcDir, "Alap-Bridging-Header.h"):             bridgingHeader,
+		filepath.Join(srcDir, "Info.plist"):                         infoPlist,
+		filepath.Join(outputDir, "project.yml"):                     projectYML,
 	}
 
 	for path, content := range fileMap {

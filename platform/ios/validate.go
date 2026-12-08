@@ -38,6 +38,7 @@ func ValidateProject(root string) error {
 
 	required := []string{
 		filepath.Join(appDir, "AlapViewController.swift"),
+		filepath.Join(appDir, "Sources", "AlapAccessibility.swift"),
 		filepath.Join(appDir, "AppDelegate.swift"),
 		filepath.Join(appDir, "AlapBridge.h"),
 		filepath.Join(appDir, "AlapBridge.m"),
@@ -80,6 +81,10 @@ func ValidateProject(root string) error {
 	if err != nil {
 		return err
 	}
+	accessibilityText, err := read(filepath.Join(appDir, "Sources", "AlapAccessibility.swift"))
+	if err != nil {
+		return err
+	}
 	appDelegateText, err := read(filepath.Join(appDir, "AppDelegate.swift"))
 	if err != nil {
 		return err
@@ -107,6 +112,7 @@ func ValidateProject(root string) error {
 		{"project deployment target", `deploymentTarget: "`},
 		{"project iOS deployment setting", `IPHONEOS_DEPLOYMENT_TARGET: "`},
 		{"project source path", "path: ios/" + appName},
+		{"project accessibility Sources path", "path: ios/" + appName + "/Sources"},
 		{"project Info.plist", "INFOPLIST_FILE:"},
 		{"project bridging header", "SWIFT_OBJC_BRIDGING_HEADER:"},
 		{"project bundle id", "PRODUCT_BUNDLE_IDENTIFIER: " + bundleID},
@@ -140,10 +146,32 @@ func ValidateProject(root string) error {
 		"AlapBridge.uiJSON()",
 		"renderFallbackUI",
 		"NABC runtime not connected",
+		"AlapAccessibility.announce(",
+		"AlapAccessibility.describe(",
+		"alap_scaffold_title",
+		"alap_scaffold_fallback_status",
 	}
 	for _, marker := range vcChecks {
 		if !strings.Contains(vcText, marker) {
 			return fmt.Errorf("ios: AlapViewController.swift check failed; missing %q", marker)
+		}
+	}
+
+	a11yChecks := []string{
+		"SCAFFOLD ONLY",
+		"import UIKit",
+		"enum AlapAccessibility",
+		"static func announce(_ text: String, assertive: Bool = false)",
+		"UIAccessibility.post(notification: .announcement",
+		"static func describe(",
+		"isAccessibilityElement",
+		"accessibilityLabel",
+		"accessibilityHint",
+		"accessibilityTraits",
+	}
+	for _, marker := range a11yChecks {
+		if !strings.Contains(accessibilityText, marker) {
+			return fmt.Errorf("ios: AlapAccessibility.swift check failed; missing %q", marker)
 		}
 	}
 
@@ -174,7 +202,7 @@ func ValidateProject(root string) error {
 		if readErr != nil {
 			return readErr
 		}
-		for _, marker := range []string{appName, "AlapViewController.swift", "AppDelegate.swift", "main.nabc"} {
+		for _, marker := range []string{appName, "AlapViewController.swift", "AlapAccessibility.swift", "AppDelegate.swift", "main.nabc"} {
 			if !strings.Contains(pbx, marker) {
 				return fmt.Errorf("ios: generated xcodeproj check failed; missing %q", marker)
 			}
