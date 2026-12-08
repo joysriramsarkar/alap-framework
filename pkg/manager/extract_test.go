@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -107,28 +108,35 @@ func TestExtractTarGzValidAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fileInfo.Mode().Perm() != 0o640 {
-		t.Errorf("file mode = %o, want 640", fileInfo.Mode().Perm())
-	}
 	scriptInfo, err := os.Stat(filepath.Join(target, "pkg", "run.sh"))
 	if err != nil {
 		t.Fatal(err)
-	}
-	if scriptInfo.Mode().Perm() != 0o755 {
-		t.Errorf("script mode = %o, want 755", scriptInfo.Mode().Perm())
 	}
 	dirInfo, err := os.Stat(filepath.Join(target, "pkg"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dirInfo.Mode().Perm() != 0o750 {
-		t.Errorf("dir mode = %o, want 750", dirInfo.Mode().Perm())
+	// Windows does not preserve Unix permission bits; content and atomicity are
+	// still verified there. The mode assertions run on Unix filesystems.
+	if runtime.GOOS != "windows" {
+		if fileInfo.Mode().Perm() != 0o640 {
+			t.Errorf("file mode = %o, want 640", fileInfo.Mode().Perm())
+		}
+		if scriptInfo.Mode().Perm() != 0o755 {
+			t.Errorf("script mode = %o, want 755", scriptInfo.Mode().Perm())
+		}
+		if dirInfo.Mode().Perm() != 0o750 {
+			t.Errorf("dir mode = %o, want 750", dirInfo.Mode().Perm())
+		}
 	}
 
 	assertNoStagingLeftovers(t, parent)
 }
 
 func TestExtractTarGzStripsSetuid(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not represent Unix setuid/permission bits")
+	}
 	payload := makeTarGz(t, []archiveEntry{
 		{name: "binary", mode: 0o4755, body: []byte("bin")},
 	})
