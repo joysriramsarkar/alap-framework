@@ -1,9 +1,16 @@
 // Package a11y maps Alap widget trees to backend-independent accessibility
 // semantics. It extracts roles, names, states, and structure; validates common
 // defects; renders a deterministic textual tree; and provides sequential focus
-// traversal, action dispatch, and a bounded live-region announcement queue.
-// It is groundwork for platform screen-reader bridges and does not itself talk
-// to a platform accessibility API.
+// traversal, action dispatch, a bounded live-region announcement queue, and a
+// keyboard event loop (Bridge) that composes them with a caller-supplied
+// announcement Sink.
+//
+// The package is deliberately platform agnostic. Bridge is the glue a platform
+// adapter drives: the adapter translates native key and focus events into
+// KeyEvent values, calls HandleKey or HandleAction, and implements Sink to
+// deliver announcements to the platform's accessibility API. A real
+// screen-reader bridge still requires such a native adapter; this package does
+// not itself call a platform accessibility API.
 package a11y
 
 import (

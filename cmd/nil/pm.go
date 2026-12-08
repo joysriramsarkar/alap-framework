@@ -28,9 +28,13 @@ Commands:
                             Download, verify, and cache exactly alap.lock
   verify [--cache-dir DIR]  Verify the lockfile and cached artifact digests
                             without downloading anything
-  resolve --index <url|file> [--trust-store FILE] [--signature SIG]
+  resolve --index <url|file> | --discover <base-url>
+          [--token TOKEN | --auth-header "Name: value"]
+          [--trust-store FILE] [--signature SIG]
           [--write] [--max-steps N] [pkg@constraint ...]
-                            Resolve dependencies from a registry index
+                            Resolve dependencies from a registry index.
+                            Discovery uses <base-url>/.well-known/nilpm.json;
+                            there is no default public registry.
   list                      List packages in the lockfile
   add <name> [constraint]   Add or update a dependency in the manifest
   remove <name>             Remove a dependency from the manifest
@@ -457,6 +461,9 @@ func runRemove(env pmEnv, args []string) error {
 func runResolve(env pmEnv, args []string) error {
 	fs := newPMFlagSet("resolve")
 	indexRef := fs.String("index", "", "registry index URL or local file")
+	discoverBase := fs.String("discover", "", "discover the registry index from <base-url>/.well-known/nilpm.json")
+	token := fs.String("token", "", "bearer token for registry requests (never logged)")
+	authHeader := fs.String("auth-header", "", "custom credential header as 'Name: value'")
 	trustStorePath := fs.String("trust-store", "", "trusted Ed25519 public keys (JSON)")
 	signatureSpec := fs.String("signature", "", "detached signature or file containing one")
 	write := fs.Bool("write", false, "write the resolved graph to the lockfile")
@@ -467,11 +474,28 @@ func runResolve(env pmEnv, args []string) error {
 	if err := rejectFlagLikePositionals(fs.Args()); err != nil {
 		return err
 	}
-	if strings.TrimSpace(*indexRef) == "" {
-		return usageErrorf("resolve: --index is required")
-	}
 	if *maxSteps < 0 {
 		return usageErrorf("resolve: --max-steps must not be negative")
+	}
+
+	indexSet := strings.TrimSpace(*indexRef) != ""
+	discoverSet := strings.TrimSpace(*discoverBase) != ""
+	switch {
+	case indexSet && discoverSet:
+		return usageErrorf("resolve: --index and --discover are mutually exclusive")
+	case !indexSet && !discoverSet:
+		return usageErrorf("resolve: --index or --discover is required")
+	}
+
+	if flagWasSet(fs, "token") && strings.TrimSpace(*token) == "" {
+		return usageErrorf("resolve: --token is empty")
+	}
+	if flagWasSet(fs, "auth-header") && strings.TrimSpace(*authHeader) == "" {
+		return usageErrorf("resolve: --auth-header is empty")
+	}
+	authorizer, err := registryAuthorizer(*token, *authHeader)
+	if err != nil {
+		return err
 	}
 
 	requirements, err := resolveRequirements(env, fs.Args())
@@ -480,6 +504,25 @@ func runResolve(env pmEnv, args []string) error {
 	}
 	if len(requirements) == 0 {
 		return fmt.Errorf("resolve: no dependencies to resolve")
+	}
+
+	indexSource := strings.TrimSpace(*indexRef)
+	indexAuthorizer := authorizer
+	if discoverSet {
+		registry := manager.NewHTTPIndexRegistryWithOptions(manager.HTTPIndexOptions{
+			Client:    env.HTTPClient,
+			Authorize: authorizer,
+		})
+		discovery, discoverErr := registry.FetchDiscovery(context.Background(), *discoverBase)
+		if discoverErr != nil {
+			return fmt.Errorf("resolve: discover: %w", discoverErr)
+		}
+		indexSource = discovery.IndexURL
+		if discovery.CrossOriginRedirect {
+			// Credentials were stripped on the cross-origin discovery
+			// redirect; never re-apply them to the redirected index host.
+			indexAuthorizer = nil
+		}
 	}
 
 	if strings.TrimSpace(*signatureSpec) != "" && strings.TrimSpace(*trustStorePath) == "" {
@@ -492,13 +535,13 @@ func runResolve(env pmEnv, args []string) error {
 		if err != nil {
 			return fmt.Errorf("resolve: trust store: %w", err)
 		}
-		signature, err = resolveIndexSignature(*signatureSpec, *indexRef)
+		signature, err = resolveIndexSignature(*signatureSpec, indexSource)
 		if err != nil {
 			return fmt.Errorf("resolve: %w", err)
 		}
 	}
 
-	raw, index, err := loadIndexDocument(env, *indexRef)
+	raw, index, err := loadIndexDocument(env, indexSource, indexAuthorizer)
 	if err != nil {
 		return err
 	}
@@ -526,6 +569,70 @@ func runResolve(env pmEnv, args []string) error {
 		_, _ = fmt.Fprintf(env.err(), "wrote %s\n", manager.New(env.Dir).LockfilePath())
 	}
 	return nil
+}
+
+func flagWasSet(fs *flag.FlagSet, name string) bool {
+	found := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			found = true
+		}
+	})
+	return found
+}
+
+// registryAuthorizer builds an opt-in credential authorizer. Tokens are never
+// echoed in errors or output.
+func registryAuthorizer(token, authHeader string) (manager.Authorizer, error) {
+	token = strings.TrimSpace(token)
+	authHeader = strings.TrimSpace(authHeader)
+	switch {
+	case token != "" && authHeader != "":
+		return nil, usageErrorf("resolve: --token and --auth-header are mutually exclusive")
+	case token != "":
+		return manager.BearerToken(token), nil
+	case authHeader == "":
+		return nil, nil
+	}
+
+	name, value, found := strings.Cut(authHeader, ":")
+	if !found {
+		return nil, usageErrorf("resolve: --auth-header must be 'Name: value'")
+	}
+	name = strings.TrimSpace(name)
+	value = strings.TrimSpace(value)
+	if !validHeaderName(name) {
+		return nil, usageErrorf("resolve: invalid --auth-header name")
+	}
+	if value == "" {
+		return nil, usageErrorf("resolve: --auth-header value is empty")
+	}
+	if strings.ContainsAny(value, "\r\n\x00") {
+		return nil, usageErrorf("resolve: --auth-header contains control characters")
+	}
+	return manager.AuthorizerFunc(func(req *http.Request) error {
+		req.Header.Set(name, value)
+		return nil
+	}), nil
+}
+
+// validHeaderName accepts the RFC 7230 token characters used for header names.
+func validHeaderName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, r := range name {
+		if r > 127 {
+			return false
+		}
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case strings.ContainsRune("!#$%&'*+-.^_`|~", r):
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func resolveRequirements(env pmEnv, positional []string) (map[string]string, error) {
@@ -592,7 +699,7 @@ func splitNameConstraint(value string) (name, constraint string, ok bool) {
 	return name, constraint, true
 }
 
-func loadIndexDocument(env pmEnv, ref string) ([]byte, *manager.Index, error) {
+func loadIndexDocument(env pmEnv, ref string, authorizer manager.Authorizer) ([]byte, *manager.Index, error) {
 	ref = strings.TrimSpace(ref)
 	lower := strings.ToLower(ref)
 
@@ -600,7 +707,10 @@ func loadIndexDocument(env pmEnv, ref string) ([]byte, *manager.Index, error) {
 	var err error
 	switch {
 	case strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://"):
-		registry := manager.NewHTTPIndexRegistry(env.HTTPClient)
+		registry := manager.NewHTTPIndexRegistryWithOptions(manager.HTTPIndexOptions{
+			Client:    env.HTTPClient,
+			Authorize: authorizer,
+		})
 		raw, err = registry.FetchIndexBytes(context.Background(), ref)
 	case strings.Contains(ref, "://"):
 		return nil, nil, fmt.Errorf("resolve: unsupported index URL %q (use http or https)", ref)

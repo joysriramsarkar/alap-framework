@@ -31,3 +31,34 @@ func TestRenderHTMLSafeProjectionAndInteractiveNodes(t *testing.T) {
 		t.Fatal(page)
 	}
 }
+
+func TestRenderHTMLCanonicalInputAndBadge(t *testing.T) {
+	root := engine.NewWidgetNode("root", "Column")
+	input := engine.NewWidgetNode("search", "Input")
+	input.SetProp("inputType", "search")
+	input.SetProp("value", "chai")
+	input.SetProp("placeholder", "Search & filter")
+	input.SetProp("label", `Products "all"`)
+	badge := engine.NewWidgetNode("badge", "Badge")
+	badge.SetProp("text", `<b>stock</b>`)
+	badge.SetProp("variant", "success")
+	root.AddChild(input)
+	root.AddChild(badge)
+
+	output := RenderHTML(root)
+	for _, want := range []string{
+		`type="search"`,
+		`value="chai"`,
+		`placeholder="Search &amp; filter"`,
+		`aria-label="Products &#34;all&#34;"`,
+		`data-variant="success"`,
+		`&lt;b&gt;stock&lt;/b&gt;`,
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("output missing %q:\n%s", want, output)
+		}
+	}
+	if strings.Contains(output, `<b>stock</b>`) {
+		t.Fatal("badge text was not escaped")
+	}
+}

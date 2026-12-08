@@ -101,6 +101,15 @@ type HTTPRegistryOptions struct {
 	MaxBytes     int64
 	Timeout      time.Duration
 	MaxRedirects int
+
+	// Authorize adds credentials to artifact requests. It is optional; when
+	// set, redirects to another origin never carry the credentials.
+	Authorize Authorizer
+
+	// RejectCrossHostRedirects turns the default credential-stripping redirect
+	// policy into a hard failure for cross-origin redirects. It only has an
+	// effect when an Authorizer is configured.
+	RejectCrossHostRedirects bool
 }
 
 // HTTPRegistry fetches artifacts from explicit HTTP(S) URLs. It is deliberately
@@ -110,6 +119,11 @@ type HTTPRegistry struct {
 	MaxBytes     int64
 	Timeout      time.Duration
 	MaxRedirects int
+	Authorize    Authorizer
+
+	// RejectCrossHostRedirects refuses cross-origin redirects instead of
+	// stripping credentials and following them.
+	RejectCrossHostRedirects bool
 }
 
 // NewHTTPRegistry returns an HTTP registry with safe defaults. An optional
@@ -139,6 +153,8 @@ func NewHTTPRegistryWithOptions(opts HTTPRegistryOptions) *HTTPRegistry {
 	if opts.MaxRedirects > 0 {
 		r.MaxRedirects = opts.MaxRedirects
 	}
+	r.Authorize = opts.Authorize
+	r.RejectCrossHostRedirects = opts.RejectCrossHostRedirects
 	return r
 }
 
@@ -163,6 +179,17 @@ func (r *HTTPRegistry) maxRedirects() int {
 	return r.MaxRedirects
 }
 
+func (r *HTTPRegistry) authorizer() Authorizer {
+	if r == nil {
+		return nil
+	}
+	return r.Authorize
+}
+
+func (r *HTTPRegistry) rejectCrossHostRedirects() bool {
+	return r != nil && r.RejectCrossHostRedirects
+}
+
 func (r *HTTPRegistry) httpClient() *http.Client {
 	var base *http.Client
 	if r != nil && r.Client != nil {
@@ -183,9 +210,18 @@ func (r *HTTPRegistry) httpClient() *http.Client {
 			return fmt.Errorf("%w: redirect to unsupported scheme %q", ErrInvalidArtifactURL, scheme)
 		}
 		if len(via) > 0 {
-			previousScheme := strings.ToLower(via[len(via)-1].URL.Scheme)
+			previous := via[len(via)-1]
+			previousScheme := strings.ToLower(previous.URL.Scheme)
 			if previousScheme == "https" && scheme == "http" {
 				return fmt.Errorf("%w: refusing HTTPS-to-HTTP downgrade", ErrInvalidArtifactURL)
+			}
+			if !sameOriginURL(previous.URL, req.URL) {
+				if r.rejectCrossHostRedirects() && r.authorizer() != nil {
+					return fmt.Errorf("%w: %s -> %s",
+						ErrCrossOriginRedirect, previous.URL.Redacted(), req.URL.Redacted())
+				}
+				// Credentials are scoped to the origin that issued them.
+				stripSensitiveRedirectHeaders(req)
 			}
 		}
 		if previousCheck != nil {
@@ -229,6 +265,9 @@ func (r *HTTPRegistry) Download(ctx context.Context, artifact Artifact, dst io.W
 	}
 	req.Header.Set("Accept", "application/octet-stream")
 	req.Header.Set("User-Agent", "nilpm-artifact-fetcher/1")
+	if err := applyAuthorizer(r.authorizer(), req); err != nil {
+		return Integrity{}, fmt.Errorf("download %s: %w", target.Redacted(), err)
+	}
 
 	resp, err := r.httpClient().Do(req)
 	if err != nil {

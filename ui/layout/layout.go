@@ -103,6 +103,9 @@ func LayoutNode(node *engine.WidgetNode, available engine.Rect) {
 }
 
 func layoutFlex(node *engine.WidgetNode, available engine.Rect, dir FlexDirection) {
+	// Container nodes own their available rect just like leaf nodes. Without
+	// this, hit-testing and painting a nested Column/Row see a zero rect.
+	node.Bounds = available
 	padding := parseInsets(node.Props["padding"])
 	contentRect := engine.Rect{
 		X:      available.X + padding.Left,

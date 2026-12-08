@@ -42,9 +42,13 @@ func renderHTMLNode(output *strings.Builder, node *engine.WidgetNode) {
 		}
 		output.WriteString(`</button>`)
 		return
-	case "TextInput":
+	case "TextInput", "Input", "SearchInput":
+		inputType := node.GetStringProp("inputType", node.GetStringProp("type", "text"))
+		if node.Type == "SearchInput" {
+			inputType = "search"
+		}
 		output.WriteString(`<input type="`)
-		output.WriteString(html.EscapeString(node.GetStringProp("inputType", node.GetStringProp("type", "text"))))
+		output.WriteString(html.EscapeString(inputType))
 		output.WriteByte('"')
 		writeIDClass(output, id, class)
 		if value := node.GetStringProp("value", ""); value != "" {
@@ -57,7 +61,24 @@ func renderHTMLNode(output *strings.Builder, node *engine.WidgetNode) {
 			output.WriteString(html.EscapeString(placeholder))
 			output.WriteByte('"')
 		}
+		if label := node.GetStringProp("label", ""); label != "" {
+			output.WriteString(` aria-label="`)
+			output.WriteString(html.EscapeString(label))
+			output.WriteByte('"')
+		}
 		output.WriteByte('>')
+		return
+	case "Badge":
+		output.WriteString(`<span`)
+		writeIDClass(output, id, class)
+		if variant := node.GetStringProp("variant", ""); variant != "" {
+			output.WriteString(` data-variant="`)
+			output.WriteString(html.EscapeString(variant))
+			output.WriteByte('"')
+		}
+		output.WriteByte('>')
+		output.WriteString(html.EscapeString(node.GetStringProp("text", node.GetStringProp("label", ""))))
+		output.WriteString(`</span>`)
 		return
 	case "Image":
 		output.WriteString(`<img`)

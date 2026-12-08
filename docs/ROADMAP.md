@@ -55,10 +55,25 @@ in the `nilLang` repository. Alap should therefore:
     `JustifySpaceEvenly`, `AlignBaseline`.
   - [x] Stable rendered-tree JSON visual golden + keyed/unkeyed patch tests;
     pixel screenshot comparison remains a platform-renderer gate.
-- [ ] Widget set parity with the canonical nilLang `pkg/alap/ui` widget list.
-- [ ] Reference app (POS) rendered by the engine end-to-end.
+- [x] Widget set parity with the canonical nilLang `pkg/alap/ui` widget list.
+  - [x] Canonical builders for `Page`, `Navigation`, `Table`/`DataGrid`, `Form`,
+        `MetricCard`/`Dashboard`, `Modal`, `SplitPane`, `ProductCard`,
+        `NumberInput`, `Badge`, `Tabs`, `DatePicker`, `CartLineItem`,
+        `CartPanel`, and `ReceiptPreview`; legacy helpers remain unchanged.
+  - [x] `CanonicalWidgetTypes`, `IsCanonicalType`, and cycle/duplicate-ID/
+        required-prop `ValidateTree` with tests.
+- [x] Reference app (POS) rendered by the engine end-to-end.
+  - [x] `examples/pos/engine`: integer-minor-unit POS domain (catalog, search,
+        tabs, cart, tax, receipt), canonical widget tree, `ui/layout` bounds,
+        escaped HTML, and software-raster frames.
+  - [x] Deterministic HTML/PNG tests, event-handler mutation tests, and a
+        hidden-modal/state-flow test; this is the `ui/engine` pipeline, not the
+        legacy VM UI path.
 - [x] Renderer backend abstraction with a reference `SoftwareRenderer`; existing
       `Canvas` API preserved. GPU/Vulkan/Metal backends remain future work.
+  - [x] `render.PaintTree`: reference tree walker for canvas, buttons, inputs,
+        images, dividers, badges, text alignment, invisible/zero-bounds nodes,
+        and cycle-safe traversal.
 - [x] Canonical render-tree bridge (`ui/bridge`): bidirectional
       `engine.WidgetNode` ↔ canonical NilLang `VNode`, JSON, bounds/cycle checks.
       This is not the legacy `component/build` source bridge.
@@ -66,8 +81,13 @@ in the `nilLang` repository. Alap should therefore:
       overrides, validation issues and escaped tree dump.
   - [x] Deterministic focus traversal, action dispatcher, bounded live-region
         announcer, duplicate-ID/focus-cycle validation.
-  - [ ] Platform screen-reader bridge, key/event loop integration, real
-        announcement delivery.
+  - [x] Backend-independent key/event loop (`Bridge`): Tab/Shift+Tab, Home/End,
+        arrows, Enter/Space, Escape and text-entry Backspace mapped to focus or
+        actions; labeled-focus announcements; batched `Sink` delivery with
+        error requeue; `-race` tests.
+  - [ ] Native platform screen-reader bridge (an adapter must implement `Sink`
+        and translate native key/focus events); real announcement delivery on
+        Android/iOS/desktop.
 
 ## Milestone 4 — Convergence on canonical NilLang
 
@@ -158,8 +178,16 @@ legacy pipeline by default.
   - [x] Bounded deterministic backtracking solver; `alap pm install --locked`,
         `sync`, `verify`, `resolve`, `list`, `add`, `remove`; signed index
         verification with a supplied trust store.
-  - [ ] Public registry discovery/auth, trust-root distribution/rotation,
-        lifecycle hooks, cross-process cache locking.
+  - [x] Opt-in registry discovery at `<base>/.well-known/nilpm.json` and
+        bearer/basic/custom-header authorization with cross-origin credential
+        stripping, strict redirect policy, and CLI `--discover`/`--token`/
+        `--auth-header`. No public registry URL is assumed or shipped.
+  - [x] Cross-process artifact-cache lock: portable `O_EXCL` lock file, owner
+        tokens, bounded contention, mtime stale takeover, owner-only release,
+        and a concurrent-download test (`-race`).
+  - [ ] A hosted public registry, trust-root distribution/rotation, and
+        lifecycle hooks. Lifecycle hooks are deliberately not executed; NilPM
+        never runs package code.
 - [x] Scheduler reliability: panic recovery, per-task contexts, `SpawnContext`/
       `TrySpawn`, graceful `Shutdown`, queue accounting, stats and race tests.
   - [ ] Forcible termination of context-ignoring tasks is not possible without

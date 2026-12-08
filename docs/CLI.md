@@ -122,7 +122,9 @@ alap pm install
 alap pm install --locked [--cache-dir DIR] [--extract] [--install-dir DIR]
 alap pm sync [--cache-dir DIR] [--extract] [--install-dir DIR]
 alap pm verify [--cache-dir DIR]
-alap pm resolve --index <url|file> [--trust-store FILE] [--signature SIG]
+alap pm resolve --index <url|file> | --discover <base-url>
+                [--token TOKEN | --auth-header "Name: value"]
+                [--trust-store FILE] [--signature SIG]
                 [--write] [--max-steps N] [pkg@constraint ...]
 alap pm list
 alap pm add <name> [constraint]
@@ -138,12 +140,20 @@ alap pm remove <name>
 - `resolve` loads a local/HTTP registry index, verifies a detached Ed25519
   signature when a trust store/signature is supplied, and runs the bounded
   backtracking solver. It writes the lockfile only with `--write`.
+- `resolve --discover <base-url>` performs explicit opt-in discovery at
+  `<base-url>/.well-known/nilpm.json`; there is no default public registry.
+  Discovery and index requests support bearer tokens or one custom header
+  (`--token` / `--auth-header`). Credentials are stripped on cross-origin
+  redirects and never forwarded to a cross-origin discovered index.
 - `add`/`remove` edit only the dependency block atomically and validate names
   and constraints.
+- Artifact downloads are serialized per artifact with a cross-process lock file
+  (`<cache>/<name>/<version>.tar.gz.lock`), so concurrent NilPM processes do not
+  duplicate a download or race the atomic publish.
 
-Public registry discovery/authentication, trust-root distribution/rotation,
-package lifecycle hooks, and cross-process cache locking are not implemented.
-Package code is never executed.
+A hosted public registry, trust-root distribution/rotation, and package
+lifecycle hooks are not implemented; lifecycle hooks are deliberately not
+executed. Package code is never executed.
 
 ---
 

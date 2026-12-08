@@ -1,6 +1,7 @@
 # Binaries and build artifacts
 bin/
 build/
+/nil
 *.exe
 *.exe~
 *.dll

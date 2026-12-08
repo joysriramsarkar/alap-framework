@@ -66,6 +66,36 @@ func TestFocusManagerPreviousFromEmptyFocusesLast(t *testing.T) {
 	}
 }
 
+func TestFocusManagerFirstAndLast(t *testing.T) {
+	manager := NewFocusManager(focusTree())
+
+	if got := manager.First(); got != "b1" {
+		t.Fatalf("First = %q, want b1", got)
+	}
+	if got := manager.Last(); got != "input" {
+		t.Fatalf("Last = %q, want input", got)
+	}
+	if !manager.Focus("b2") {
+		t.Fatal("Focus(b2) failed")
+	}
+	if got := manager.First(); got != "b1" {
+		t.Fatalf("First from b2 = %q, want b1", got)
+	}
+	if got := manager.Last(); got != "input" {
+		t.Fatalf("Last from b1 = %q, want input", got)
+	}
+
+	// First/Last remain safe and empty on managers with no focusable nodes.
+	for _, empty := range []*FocusManager{NewFocusManager(nil), nil} {
+		if got := empty.First(); got != "" {
+			t.Fatalf("empty First = %q, want empty", got)
+		}
+		if got := empty.Last(); got != "" {
+			t.Fatalf("empty Last = %q, want empty", got)
+		}
+	}
+}
+
 func TestFocusManagerWrapAround(t *testing.T) {
 	manager := NewFocusManager(focusTree(), WithWrap(true))
 	if !manager.Wrap() {

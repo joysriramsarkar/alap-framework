@@ -720,3 +720,98 @@ func TestPMResolveRejectsBadRequirementsAndLimits(t *testing.T) {
 		t.Fatal("expected unsatisfiable resolution error")
 	}
 }
+
+func TestPMResolveDiscoveryWithBearerToken(t *testing.T) {
+	dir := t.TempDir()
+	writeManifest(t, dir, map[string]string{"app": "*", "plugin": "^1.0.0"})
+	index := backtrackingTestIndex(t)
+	data, err := index.CanonicalBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer secret" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case manager.DiscoveryPath:
+			_, _ = fmt.Fprintf(w, `{"formatVersion":1,"index":%q}`, server.URL+"/index.json")
+		case "/index.json":
+			_, _ = w.Write(data)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	stdout, _, err := runPMTest(t, dir, "resolve", "--discover", server.URL, "--token", "secret", "app@*")
+	if err != nil {
+		t.Fatalf("resolve --discover: %v", err)
+	}
+	if !strings.Contains(stdout, "app 1.0.0") {
+		t.Fatalf("discovery resolution output: %q", stdout)
+	}
+}
+
+func TestPMResolveDiscoveryRejectsCrossOriginByDefault(t *testing.T) {
+	dir := t.TempDir()
+	writeManifest(t, dir, map[string]string{"app": "*"})
+
+	var contacted atomic.Int32
+	indexServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		contacted.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer indexServer.Close()
+
+	discoveryServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"formatVersion":1,"index":%q}`, indexServer.URL+"/index.json")
+	}))
+	defer discoveryServer.Close()
+
+	if _, _, err := runPMTest(t, dir, "resolve", "--discover", discoveryServer.URL, "app@*"); err == nil {
+		t.Fatal("expected cross-origin discovery rejection")
+	}
+	if contacted.Load() != 0 {
+		t.Fatal("cross-origin index server was contacted despite strict policy")
+	}
+}
+
+func TestPMResolveAuthFlags(t *testing.T) {
+	dir := t.TempDir()
+	writeManifest(t, dir, map[string]string{"app": "*"})
+	index := backtrackingTestIndex(t)
+	data, err := index.CanonicalBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Api-Key") != "key-456" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write(data)
+	}))
+	defer server.Close()
+
+	if _, _, err := runPMTest(t, dir, "resolve", "--index", server.URL, "--auth-header", "X-Api-Key: key-456", "app@*"); err != nil {
+		t.Fatalf("resolve with --auth-header: %v", err)
+	}
+
+	if _, _, err := runPMTest(t, dir, "resolve", "--index", server.URL, "--token", "t", "--auth-header", "X-Api-Key: k", "app@*"); err == nil {
+		t.Fatal("expected --token/--auth-header conflict")
+	}
+	if _, _, err := runPMTest(t, dir, "resolve", "--index", server.URL, "--auth-header", "missing-colon", "app@*"); err == nil {
+		t.Fatal("expected invalid --auth-header rejection")
+	}
+	if _, _, err := runPMTest(t, dir, "resolve", "--index", "index.json", "--discover", server.URL, "app@*"); err == nil {
+		t.Fatal("expected --index/--discover conflict")
+	}
+	if _, _, err := runPMTest(t, dir, "resolve", "--index", server.URL, "--token", "", "app@*"); err == nil {
+		t.Fatal("expected empty --token rejection")
+	}
+}

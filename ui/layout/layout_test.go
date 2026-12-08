@@ -55,3 +55,22 @@ func TestFlexboxRowJustifyCenter(t *testing.T) {
 		t.Errorf("expected centered button X=100, got X=%f", b1.Bounds.X)
 	}
 }
+
+func TestNestedContainerReceivesBounds(t *testing.T) {
+	page := engine.NewWidgetNode("page", "Page")
+	column := engine.NewWidgetNode("column", "Column")
+	column.Props["padding"] = 8.0
+	text := engine.NewWidgetNode("text", "Text")
+	text.Props["text"] = "nested"
+	column.AddChild(text)
+	page.AddChild(column)
+
+	ComputeLayout(page, LayoutContext{ViewportWidth: 320, ViewportHeight: 240})
+
+	if column.Bounds.Width != 320 || column.Bounds.Height != 240 {
+		t.Fatalf("nested column bounds = %+v, want 320x240", column.Bounds)
+	}
+	if text.Bounds.Width <= 0 || text.Bounds.Height <= 0 {
+		t.Fatalf("nested text bounds = %+v, want a positive size", text.Bounds)
+	}
+}

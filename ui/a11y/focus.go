@@ -19,8 +19,8 @@ func WithWrap(wrap bool) FocusOption {
 
 // FocusManager tracks sequential keyboard focus over a semantic accessibility
 // tree. It is backend independent: platform bridges are expected to call Next,
-// Previous, and Focus in response to their own key events and then move the
-// native focus ring to the returned node.
+// Previous, First, Last, and Focus in response to their own key events and then
+// move the native focus ring to the returned node.
 //
 // The traversal order is deterministic:
 //
@@ -43,9 +43,10 @@ type FocusManager struct {
 
 // NewFocusManager builds a focus manager from an accessibility tree.
 //
-// A nil root produces an empty manager whose Next, Previous, Focus, and Blur
-// methods are all safe no-ops. Options are applied before the tree is walked;
-// today the only option controls wrap-around, which does not affect order.
+// A nil root produces an empty manager whose Next, Previous, First, Last,
+// Focus, and Blur methods are all safe no-ops. Options are applied before the
+// tree is walked; today the only option controls wrap-around, which does not
+// affect order.
 func NewFocusManager(root *Node, opts ...FocusOption) *FocusManager {
 	manager := &FocusManager{
 		byID:    make(map[string]int),
@@ -234,6 +235,38 @@ func (f *FocusManager) Previous() string {
 	case f.wrap:
 		f.current = len(f.order) - 1
 	}
+	return f.focusedLocked()
+}
+
+// First moves focus to the first node in sequential order and returns its ID.
+// It returns "" when there are no focusable nodes, leaving focus unchanged.
+// Wrap-around does not affect this method.
+func (f *FocusManager) First() string {
+	if f == nil {
+		return ""
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.order) == 0 {
+		return ""
+	}
+	f.current = 0
+	return f.focusedLocked()
+}
+
+// Last moves focus to the last node in sequential order and returns its ID.
+// It returns "" when there are no focusable nodes, leaving focus unchanged.
+// Wrap-around does not affect this method.
+func (f *FocusManager) Last() string {
+	if f == nil {
+		return ""
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.order) == 0 {
+		return ""
+	}
+	f.current = len(f.order) - 1
 	return f.focusedLocked()
 }
 

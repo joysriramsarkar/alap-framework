@@ -97,7 +97,7 @@ alap-framework/
 ├── web/                # HTTP server, router, middleware, sessions, forms, SSR, SSE, WebSocket
 ├── examples/           # calculator, counter, hello, pos, social, todo, web-app
 ├── tests/              # End-to-end integration tests + tests/soak benchmarks
-└── docs/               # In-depth guides (architecture, CLI, language, platforms, web, data, testing)
+└── docs/               # In-depth guides (architecture, UI, CLI, language, platforms, web, data, testing)
 ```
 
 ---
@@ -235,6 +235,7 @@ plan live in [`RELATIONSHIP.md`](./RELATIONSHIP.md).
 | Document | Contents |
 |----------|----------|
 | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | Components, data flow, and boundaries |
+| [`docs/UI.md`](./docs/UI.md) | Widget engine, layout, painting, POS reference app, accessibility bridge |
 | [`docs/CLI.md`](./docs/CLI.md) | `alap`, `alapc`, `alap-lsp` command reference |
 | [`docs/LANGUAGE.md`](./docs/LANGUAGE.md) | NilLang (Alap dialect) syntax reference |
 | [`docs/PLATFORMS.md`](./docs/PLATFORMS.md) | Android, iOS, Linux, Onuron adapters |

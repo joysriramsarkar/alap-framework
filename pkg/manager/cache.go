@@ -127,6 +127,11 @@ type CacheResult struct {
 // Store downloads artifact through reg, verifies its integrity, and atomically
 // moves it into the cache. A failed download or hash mismatch leaves no final
 // file and removes the temporary file.
+//
+// Store serializes the download/publish critical section per artifact with a
+// cross-process lock file (<finalPath>.lock), then rechecks the cache under the
+// lock. Concurrent callers in the same or another process therefore download a
+// given artifact at most once; the losers observe a verified cache hit.
 func (c *ArtifactCache) Store(ctx context.Context, reg Registry, artifact Artifact) (CacheResult, error) {
 	if reg == nil {
 		return CacheResult{}, ErrNilRegistry
@@ -145,26 +150,34 @@ func (c *ArtifactCache) Store(ctx context.Context, reg Registry, artifact Artifa
 		return CacheResult{}, fmt.Errorf("cache %s@%s: %w", artifact.Name, artifact.Version, err)
 	}
 
-	if info, statErr := os.Stat(finalPath); statErr == nil {
-		if !info.Mode().IsRegular() {
-			return CacheResult{}, fmt.Errorf("cache %s@%s: %s is not a regular file", artifact.Name, artifact.Version, finalPath)
-		}
-		if verifyErr := expected.VerifyFile(finalPath); verifyErr == nil {
-			return CacheResult{
-				Path:      finalPath,
-				Integrity: expected,
-				Size:      info.Size(),
-				Cached:    true,
-			}, nil
-		}
-		// A stale or corrupted cache entry is not trusted. Fall through and
-		// replace it with a freshly verified download.
-	} else if !os.IsNotExist(statErr) {
-		return CacheResult{}, fmt.Errorf("cache %s@%s: stat %s: %w", artifact.Name, artifact.Version, finalPath, statErr)
+	// Fast path: a verified cache hit needs no lock at all. The authoritative
+	// hit check happens again after the lock is acquired, so a concurrent
+	// publisher cannot be mistaken for a miss.
+	if result, hit, hitErr := cachedArtifactResult(artifact.Name, artifact.Version, finalPath, expected); hitErr != nil {
+		return CacheResult{}, hitErr
+	} else if hit {
+		return result, nil
 	}
 
 	if err := os.MkdirAll(filepath.Dir(finalPath), 0o755); err != nil {
 		return CacheResult{}, fmt.Errorf("cache %s@%s: create directory: %w", artifact.Name, artifact.Version, err)
+	}
+
+	// Serialize download/publish for one artifact across goroutines and
+	// processes. The lock is released on every return path by defer.
+	lock, err := AcquireCacheLockContext(ctx, finalPath+".lock", CacheLockOptions{})
+	if err != nil {
+		return CacheResult{}, fmt.Errorf("cache %s@%s: %w", artifact.Name, artifact.Version, err)
+	}
+	defer func() { _ = lock.Release() }()
+
+	// Recheck under the lock: another process may have published the artifact
+	// while this call was waiting. This keeps a cache hit fast without ever
+	// performing a duplicate download.
+	if result, hit, hitErr := cachedArtifactResult(artifact.Name, artifact.Version, finalPath, expected); hitErr != nil {
+		return CacheResult{}, hitErr
+	} else if hit {
+		return result, nil
 	}
 
 	tmp, err := os.CreateTemp(filepath.Dir(finalPath), ".nilpm-*.tmp")
@@ -202,7 +215,9 @@ func (c *ArtifactCache) Store(ctx context.Context, reg Registry, artifact Artifa
 
 	// os.Rename replaces an existing file on Unix but fails on Windows. A
 	// corrupted cache entry reaches this point, so remove it before publishing
-	// the freshly verified bytes. There is no cross-process cache lock yet.
+	// the freshly verified bytes. This critical section runs under the
+	// per-artifact cache lock, so no cooperating process can publish or remove
+	// the same final path concurrently.
 	if info, statErr := os.Stat(finalPath); statErr == nil && info.Mode().IsRegular() {
 		if err := os.Remove(finalPath); err != nil {
 			return CacheResult{}, fmt.Errorf("cache %s@%s: remove stale entry: %w", artifact.Name, artifact.Version, err)
@@ -223,6 +238,32 @@ func (c *ArtifactCache) Store(ctx context.Context, reg Registry, artifact Artifa
 		Size:      info.Size(),
 		Cached:    false,
 	}, nil
+}
+
+// cachedArtifactResult reports whether finalPath is an already-verified cache
+// hit. A missing entry is a miss, not an error. A regular file whose digest does
+// not match is also a miss: the caller replaces it with a fresh download.
+func cachedArtifactResult(name, version, finalPath string, expected Integrity) (CacheResult, bool, error) {
+	info, err := os.Stat(finalPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return CacheResult{}, false, nil
+		}
+		return CacheResult{}, false, fmt.Errorf("cache %s@%s: stat %s: %w", name, version, finalPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return CacheResult{}, false, fmt.Errorf("cache %s@%s: %s is not a regular file", name, version, finalPath)
+	}
+	if err := expected.VerifyFile(finalPath); err != nil {
+		// A stale or corrupted cache entry is not trusted.
+		return CacheResult{}, false, nil
+	}
+	return CacheResult{
+		Path:      finalPath,
+		Integrity: expected,
+		Size:      info.Size(),
+		Cached:    true,
+	}, true, nil
 }
 
 // Verify checks a cached artifact against an integrity value.

@@ -670,15 +670,42 @@ type HTTPIndexOptions struct {
 	MaxBytes     int64
 	Timeout      time.Duration
 	MaxRedirects int
+
+	// Authorize adds credentials to discovery and index requests. Redirects to
+	// another origin never carry those credentials.
+	Authorize Authorizer
+
+	// RejectCrossHostRedirects refuses cross-origin redirects instead of
+	// stripping credentials and following them.
+	RejectCrossHostRedirects bool
+
+	// MaxDiscoveryBytes bounds a /.well-known/nilpm.json document.
+	MaxDiscoveryBytes int64
+
+	// AllowCrossOrigin permits a discovery document to point at an index on a
+	// different origin. Credentials are still never forwarded to that origin.
+	AllowCrossOrigin bool
 }
 
-// HTTPIndexRegistry fetches registry index documents over HTTP(S). It is
-// deliberately not a registry-discovery or authentication client.
+// HTTPIndexRegistry fetches registry index documents over HTTP(S). Discovery is
+// explicitly opt-in through FetchDiscovery/DiscoverIndex; it never invents or
+// assumes a public registry URL.
 type HTTPIndexRegistry struct {
 	Client       *http.Client
 	MaxBytes     int64
 	Timeout      time.Duration
 	MaxRedirects int
+	Authorize    Authorizer
+
+	// RejectCrossHostRedirects refuses cross-origin redirects instead of
+	// stripping credentials and following them.
+	RejectCrossHostRedirects bool
+
+	// MaxDiscoveryBytes bounds a discovery document.
+	MaxDiscoveryBytes int64
+
+	// AllowCrossOrigin permits a discovered index URL on another origin.
+	AllowCrossOrigin bool
 }
 
 // NewHTTPIndexRegistry returns an index registry with safe defaults.
@@ -706,6 +733,12 @@ func NewHTTPIndexRegistryWithOptions(opts HTTPIndexOptions) *HTTPIndexRegistry {
 	if opts.MaxRedirects > 0 {
 		r.MaxRedirects = opts.MaxRedirects
 	}
+	r.Authorize = opts.Authorize
+	r.RejectCrossHostRedirects = opts.RejectCrossHostRedirects
+	if opts.MaxDiscoveryBytes > 0 {
+		r.MaxDiscoveryBytes = opts.MaxDiscoveryBytes
+	}
+	r.AllowCrossOrigin = opts.AllowCrossOrigin
 	return r
 }
 
@@ -730,6 +763,17 @@ func (r *HTTPIndexRegistry) maxRedirects() int {
 	return r.MaxRedirects
 }
 
+func (r *HTTPIndexRegistry) authorizer() Authorizer {
+	if r == nil {
+		return nil
+	}
+	return r.Authorize
+}
+
+func (r *HTTPIndexRegistry) rejectCrossHostRedirects() bool {
+	return r != nil && r.RejectCrossHostRedirects
+}
+
 func (r *HTTPIndexRegistry) httpClient() *http.Client {
 	var base *http.Client
 	if r != nil && r.Client != nil {
@@ -749,8 +793,18 @@ func (r *HTTPIndexRegistry) httpClient() *http.Client {
 		if scheme != "http" && scheme != "https" {
 			return fmt.Errorf("%w: redirect to unsupported scheme %q", ErrInvalidIndexURL, scheme)
 		}
-		if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && scheme == "http" {
-			return fmt.Errorf("%w: refusing HTTPS-to-HTTP downgrade", ErrInvalidIndexURL)
+		if len(via) > 0 {
+			previous := via[len(via)-1]
+			if strings.EqualFold(previous.URL.Scheme, "https") && scheme == "http" {
+				return fmt.Errorf("%w: refusing HTTPS-to-HTTP downgrade", ErrInvalidIndexURL)
+			}
+			if !sameOriginURL(previous.URL, req.URL) {
+				if r.rejectCrossHostRedirects() && r.authorizer() != nil {
+					return fmt.Errorf("%w: %s -> %s",
+						ErrCrossOriginRedirect, previous.URL.Redacted(), req.URL.Redacted())
+				}
+				stripSensitiveRedirectHeaders(req)
+			}
 		}
 		if previousCheck != nil {
 			return previousCheck(req, via)
@@ -767,6 +821,13 @@ func (r *HTTPIndexRegistry) httpClient() *http.Client {
 // signatures should use this and verify the exact returned bytes before calling
 // LoadIndex.
 func (r *HTTPIndexRegistry) FetchIndexBytes(ctx context.Context, rawURL string) ([]byte, error) {
+	return r.fetchIndexBytesWithAuthorizer(ctx, rawURL, r.authorizer())
+}
+
+// fetchIndexBytesWithAuthorizer fetches index bytes using an explicit
+// authorizer. Discovery uses it to avoid forwarding credentials to a
+// cross-origin index host.
+func (r *HTTPIndexRegistry) fetchIndexBytesWithAuthorizer(ctx context.Context, rawURL string, auth Authorizer) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -784,6 +845,9 @@ func (r *HTTPIndexRegistry) FetchIndexBytes(ctx context.Context, rawURL string) 
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "nilpm-index-fetcher/1")
+	if err := applyAuthorizer(auth, req); err != nil {
+		return nil, fmt.Errorf("fetch index %s: %w", target.Redacted(), err)
+	}
 
 	resp, err := r.httpClient().Do(req)
 	if err != nil {
