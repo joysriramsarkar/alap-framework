@@ -7,48 +7,225 @@ import (
 	"testing"
 )
 
-func TestAndroidProjectGeneratorStaticToolchainConsistency(t *testing.T) {
-	tempDir, err := os.MkdirTemp("", "android_validate_*")
+func generateTestProject(t *testing.T, bytecode []byte) string {
+	t.Helper()
+	tempDir := t.TempDir()
+	if err := New().GenerateProject(tempDir, bytecode); err != nil {
+		t.Fatalf("GenerateProject failed: %v", err)
+	}
+	return tempDir
+}
+
+func readGenerated(t *testing.T, root, name string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("reading %s: %v", name, err)
 	}
-	defer os.RemoveAll(tempDir)
-	if err := New().GenerateProject(tempDir, []byte("NABC")); err != nil {
-		t.Fatal(err)
-	}
+	return string(raw)
+}
+
+func TestAndroidProjectGeneratorStaticToolchainConsistency(t *testing.T) {
+	tempDir := generateTestProject(t, []byte("NABC"))
 	if err := ValidateProject(tempDir); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestAndroidProjectGenerator(t *testing.T) {
-	tempDir, err := os.MkdirTemp("", "android_test_*")
-	if err != nil {
-		t.Fatalf("failed creating temp dir: %v", err)
-	}
-	defer os.RemoveAll(tempDir)
-
-	adapter := New()
 	bytecode := []byte("NABC_ANDROID_TEST_BYTECODE")
-	if err := adapter.GenerateProject(tempDir, bytecode); err != nil {
-		t.Fatalf("GenerateProject failed: %v", err)
+	tempDir := generateTestProject(t, bytecode)
+
+	settings := readGenerated(t, tempDir, "settings.gradle.kts")
+	if !strings.Contains(settings, `include(":app")`) {
+		t.Errorf("expected settings.gradle.kts with :app include, got: %s", settings)
 	}
 
-	// Verify settings.gradle.kts
-	settings, err := os.ReadFile(filepath.Join(tempDir, "settings.gradle.kts"))
-	if err != nil || !strings.Contains(string(settings), "include(\":app\")") {
-		t.Errorf("expected settings.gradle.kts with :app include, got: %s", string(settings))
+	activity := readGenerated(t, tempDir, "app/src/main/java/io/alap/app/AlapActivity.kt")
+	if !strings.Contains(activity, "class AlapActivity") {
+		t.Errorf("expected AlapActivity.kt generated, got: %s", activity)
 	}
 
-	// Verify AlapActivity.kt
-	activity, err := os.ReadFile(filepath.Join(tempDir, "app", "src", "main", "java", "io", "alap", "app", "AlapActivity.kt"))
-	if err != nil || !strings.Contains(string(activity), "class AlapActivity") {
-		t.Errorf("expected AlapActivity.kt generated, got: %s", string(activity))
-	}
-
-	// Verify bundled bytecode in assets
-	assetNabc, err := os.ReadFile(filepath.Join(tempDir, "app", "src", "main", "assets", "main.nabc"))
-	if err != nil || string(assetNabc) != string(bytecode) {
+	assetNabc := readGenerated(t, tempDir, "app/src/main/assets/main.nabc")
+	if assetNabc != string(bytecode) {
 		t.Errorf("expected main.nabc in assets matching bytecode")
+	}
+}
+
+func TestGeneratedScaffoldIncludesBuildFilesAndRuntimeStub(t *testing.T) {
+	tempDir := generateTestProject(t, []byte("NABC"))
+
+	files := []string{
+		"build.gradle.kts",
+		"gradle.properties",
+		"gradle/wrapper/gradle-wrapper.properties",
+		".gitignore",
+		"app/build.gradle.kts",
+		"app/proguard-rules.pro",
+		"app/src/main/AndroidManifest.xml",
+		"app/src/main/cpp/CMakeLists.txt",
+		"app/src/main/cpp/alap_jni.c",
+		"app/src/main/cpp/alap_runtime_stub.c",
+		"app/src/main/cpp/nilabi.h",
+		"app/src/main/res/values/strings.xml",
+		"app/src/main/res/values/styles.xml",
+		"app/src/main/res/drawable/ic_launcher.xml",
+	}
+	for _, name := range files {
+		if info, err := os.Stat(filepath.Join(tempDir, filepath.FromSlash(name))); err != nil {
+			t.Errorf("expected generated file %s: %v", name, err)
+		} else if info.Size() == 0 {
+			t.Errorf("generated file %s is empty", name)
+		}
+	}
+
+	stub := readGenerated(t, tempDir, "app/src/main/cpp/alap_runtime_stub.c")
+	for _, symbol := range runtimeSymbols {
+		if !strings.Contains(stub, symbol) {
+			t.Errorf("runtime stub missing symbol %s", symbol)
+		}
+	}
+	if !strings.Contains(stub, "SCAFFOLD ONLY") {
+		t.Error("runtime stub must be clearly labelled as scaffold-only")
+	}
+
+	cmake := readGenerated(t, tempDir, "app/src/main/cpp/CMakeLists.txt")
+	if !strings.Contains(cmake, "alap_runtime_stub.c") {
+		t.Error("CMakeLists.txt must compile alap_runtime_stub.c")
+	}
+
+	wrapper := readGenerated(t, tempDir, "gradle/wrapper/gradle-wrapper.properties")
+	if !strings.Contains(wrapper, "gradle-8.9-bin.zip") {
+		t.Errorf("expected pinned Gradle 8.9 distribution, got %s", wrapper)
+	}
+}
+
+func TestGeneratedProjectOmitsLocalProperties(t *testing.T) {
+	tempDir := generateTestProject(t, []byte("NABC"))
+	if _, err := os.Stat(filepath.Join(tempDir, "local.properties")); !os.IsNotExist(err) {
+		t.Fatalf("local.properties must be CI-generated, not part of the scaffold (err=%v)", err)
+	}
+}
+
+func TestGeneratedProjectHasNoStaleNilxPrefix(t *testing.T) {
+	tempDir := generateTestProject(t, []byte("NABC"))
+	var found []string
+	_ = filepath.WalkDir(tempDir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return nil
+		}
+		if filepath.Ext(path) == ".nabc" {
+			return nil
+		}
+		raw, readErr := os.ReadFile(path)
+		if readErr == nil && strings.Contains(string(raw), "nilx_") {
+			rel, _ := filepath.Rel(tempDir, path)
+			found = append(found, rel)
+		}
+		return nil
+	})
+	if len(found) > 0 {
+		t.Fatalf("generated project contains stale nilx_ prefix in %v", found)
+	}
+}
+
+func TestGeneratedJNIExportsMatchKotlinExternals(t *testing.T) {
+	tempDir := generateTestProject(t, []byte("NABC"))
+	kotlin := readGenerated(t, tempDir, "app/src/main/java/io/alap/app/AlapActivity.kt")
+	jni := readGenerated(t, tempDir, "app/src/main/cpp/alap_jni.c")
+
+	matches := externalRe.FindAllStringSubmatch(kotlin, -1)
+	if len(matches) == 0 {
+		t.Fatal("no Kotlin external functions found")
+	}
+	for _, match := range matches {
+		want := "Java_io_alap_app_AlapActivity_" + match[1]
+		if !strings.Contains(jni, want) {
+			t.Errorf("missing JNI export %s", want)
+		}
+	}
+	if !strings.Contains(kotlin, `System.loadLibrary("alap_native")`) {
+		t.Error("Kotlin activity must load libalap_native")
+	}
+}
+
+func TestGenerateProjectWithEmptyBytecodeStillWritesAsset(t *testing.T) {
+	tempDir := generateTestProject(t, nil)
+	info, err := os.Stat(filepath.Join(tempDir, "app", "src", "main", "assets", "main.nabc"))
+	if err != nil {
+		t.Fatalf("expected main.nabc for empty bytecode: %v", err)
+	}
+	if info.Size() == 0 {
+		t.Fatal("main.nabc must not be empty")
+	}
+	if err := ValidateProject(tempDir); err != nil {
+		t.Fatalf("empty-bytecode scaffold should validate: %v", err)
+	}
+}
+
+func TestValidateProjectRejectsMissingRuntimeSymbol(t *testing.T) {
+	tempDir := generateTestProject(t, []byte("NABC"))
+	path := filepath.Join(tempDir, "app", "src", "main", "cpp", "alap_runtime_stub.c")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := strings.Replace(string(raw), "alap_runtime_dispatch_touch", "alap_runtime_dispatch_touch_removed", 1)
+	if err := os.WriteFile(path, []byte(broken), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateProject(tempDir); err == nil {
+		t.Fatal("ValidateProject succeeded after removing a runtime symbol from the stub")
+	}
+}
+
+func TestValidateProjectRejectsMissingStub(t *testing.T) {
+	tempDir := generateTestProject(t, []byte("NABC"))
+	if err := os.Remove(filepath.Join(tempDir, "app", "src", "main", "cpp", "alap_runtime_stub.c")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateProject(tempDir); err == nil {
+		t.Fatal("ValidateProject succeeded without alap_runtime_stub.c")
+	}
+}
+
+func TestValidateProjectRejectsMissingAsset(t *testing.T) {
+	tempDir := generateTestProject(t, []byte("NABC"))
+	if err := os.Remove(filepath.Join(tempDir, "app", "src", "main", "assets", "main.nabc")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateProject(tempDir); err == nil {
+		t.Fatal("ValidateProject succeeded without main.nabc")
+	}
+}
+
+func TestValidateProjectRejectsNilxPrefix(t *testing.T) {
+	tempDir := generateTestProject(t, []byte("NABC"))
+	path := filepath.Join(tempDir, "app", "src", "main", "cpp", "alap_jni.c")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(raw, []byte("\n// stale nilx_create symbol\n")...), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateProject(tempDir); err == nil {
+		t.Fatal("ValidateProject succeeded with stale nilx_ prefix")
+	}
+}
+
+func TestGeneratedGitignoreExcludesLocalProperties(t *testing.T) {
+	tempDir := generateTestProject(t, []byte("NABC"))
+	gitignore := readGenerated(t, tempDir, ".gitignore")
+	if !strings.Contains(gitignore, "local.properties") {
+		t.Fatal(".gitignore must exclude local.properties (toolchain/CI supplies sdk.dir)")
+	}
+	// Toolchain-created local.properties is ignored, not part of the scaffold,
+	// and must not break validation after Android Studio or CI writes it.
+	if err := os.WriteFile(filepath.Join(tempDir, "local.properties"), []byte("sdk.dir=/tmp/android-sdk\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateProject(tempDir); err != nil {
+		t.Fatalf("toolchain local.properties should be allowed: %v", err)
 	}
 }

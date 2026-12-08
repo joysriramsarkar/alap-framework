@@ -15,8 +15,14 @@ CI is hermetic; live services are separate workflows:
 
 - `.github/workflows/postgres.yml` runs the PostgreSQL ORM integration test
   against a real PostgreSQL 16 service (`TEST_POSTGRES_DSN`).
+- `.github/workflows/mysql.yml` runs the build-tagged MySQL/MariaDB integration
+  test against MySQL 8 (`-tags mysql_integration`, `TEST_MYSQL_DSN`).
 - `.github/workflows/platform-linux.yml` runs generated-project, shell-syntax
   and NABC-runner checks; `appimagetool` packaging is environment-gated.
+- `.github/workflows/android.yml` generates the scaffold and runs a real
+  `gradle :app:assembleDebug` with Android SDK/NDK; the native runtime is a stub.
+- `.github/workflows/soak.yml` runs benchmarks and bounded `-race` soak tests.
+  These are in-process microbenchmarks, not capacity proofs.
 
 CI (`.github/workflows/ci.yml`) runs, on Linux/macOS/Windows:
 
@@ -42,6 +48,7 @@ CI (`.github/workflows/ci.yml`) runs, on Linux/macOS/Windows:
 | Platforms | `platform/{android,ios,linux,onuron,web}/*_test.go` |
 | Package manager | `pkg/manager/manager_test.go` |
 | End-to-end | `tests/integration_test.go`, `tests/migration_inventory_test.go`, `examples/pos/*_test.go` |
+| Performance/soak | `tests/soak/*_test.go` (benchmarks + bounded invariants) |
 
 ---
 

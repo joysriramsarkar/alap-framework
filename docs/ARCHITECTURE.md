@@ -113,7 +113,7 @@ snippets, plus `:` commands.
 | `ui/layout` | Flex/leaf layout. `ComputeLayout(root, ctx)` assigns `Bounds`. |
 | `ui/state` | Reactive primitives. `Signal` (`Get`/`Set`/`Subscribe`), `Store`, and a `Reconciler` that diffs old/new trees into mutations. |
 | `ui/render` | Software rasteriser (`Canvas`, `DrawRect`, `DrawRoundedRect`, gradients, hex colour parsing) plus a `Renderer` abstraction with a reference `SoftwareRenderer`. |
-| `ui/a11y` | Accessibility semantics groundwork: semantic node extraction, role inference/overrides, validation issues and an escaped tree dump. |
+| `ui/a11y` | Accessibility semantics groundwork: node extraction, role inference/overrides, validation (IDs, headings, focus links/cycles), deterministic focus traversal, action dispatcher and bounded live-region announcements. No platform screen-reader bridge. |
 | `ui/theme` | `LightTheme()` / `DarkTheme()` colour palettes and tokens. |
 | `ui/widgets` | Builder helpers: `Column`, `Row`, `Text`, `Button`, `TextInput`, `Image`, `Card`, `Divider`, `Spacer`, `Switch`. |
 | `ui/animation` | Easing functions (`Linear`, `EaseInQuad`, `EaseOutQuad`, `EaseInOutCubic`, `Spring`) and `Interpolate`. |
@@ -148,8 +148,9 @@ exposes `New()` and `GenerateProject(outputDir, bytecode)`.
   SSE, WebSocket, TLS. See [`WEB.md`](./WEB.md).
 - `data/*` and `stdlib/database` — dialect-aware query builder with a real
   `database/sql` driver adapter, canonical real SQLite/PostgreSQL pools
-  (`data/db`), an in-memory prototype transaction boundary, and migrations.
-  See [`DATA.md`](./DATA.md).
+  (`data/db`), an in-memory prototype transaction boundary, and a transactional
+  `data/migration.SQLRunner` with checksums/drift/locking. See
+  [`DATA.md`](./DATA.md).
 
 ---
 
@@ -158,8 +159,11 @@ exposes `New()` and `GenerateProject(outputDir, bytecode)`.
 `pkg/manager` implements **NilPM** against `alap.yaml` and `alap.lock`:
 `Install`, `Add`, `Remove`, `List`, `Audit`, and `PackageArchive`. Resolved
 artifacts can be downloaded, SHA-256/SRI verified, atomically cached and
-installed via `InstallFromLock`; registry discovery, semver solving and
-signature trust roots are not implemented yet.
+installed via `InstallFromLock`. The standalone package layer adds strict semver
+constraints, a signed registry-index format with transitive resolution,
+Ed25519 trust stores, and safe tar.gz extraction/atomic package installation.
+Public registry discovery/authentication, trust-root distribution and CLI
+wiring of the new resolver are still pending.
 
 ---
 

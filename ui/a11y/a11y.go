@@ -1,7 +1,9 @@
 // Package a11y maps Alap widget trees to backend-independent accessibility
-// semantics. It is groundwork for platform screen-reader bridges: it extracts
-// roles, names, states, and structure, validates common naming mistakes, and
-// renders a deterministic textual accessibility tree.
+// semantics. It extracts roles, names, states, and structure; validates common
+// defects; renders a deterministic textual tree; and provides sequential focus
+// traversal, action dispatch, and a bounded live-region announcement queue.
+// It is groundwork for platform screen-reader bridges and does not itself talk
+// to a platform accessibility API.
 package a11y
 
 import (
@@ -50,7 +52,29 @@ type Node struct {
 	Value       string
 	Level       int
 	Focusable   bool
-	Children    []*Node
+
+	// Hidden marks a node that is not rendered or announced. Hidden nodes are
+	// never part of sequential focus traversal.
+	Hidden bool
+	// TabIndex is the explicit tab index. HasTabIndex distinguishes an
+	// explicit 0 from an unset value.
+	TabIndex    int
+	HasTabIndex bool
+	// FocusOrder is an explicit, absolute sequential-focus rank. Nodes with a
+	// focus order are visited before nodes that only use tabIndex or document
+	// order. HasFocusOrder distinguishes an explicit 0.
+	FocusOrder    int
+	HasFocusOrder bool
+	// Live is the politeness of the live region, or LiveOff when the node is
+	// not a live region.
+	Live LivePoliteness
+	// NextFocus and PreviousFocus are optional explicit focus links to other
+	// node IDs. They are used by validation; FocusManager derives its order
+	// from the tree and tab/focus order metadata.
+	NextFocus     string
+	PreviousFocus string
+
+	Children []*Node
 }
 
 // Extract converts a widget tree into a semantic accessibility tree.
@@ -74,6 +98,12 @@ func Extract(root *engine.WidgetNode) *Node {
 		Level:       inferLevel(root, role),
 		Focusable:   inferFocusable(root, role),
 	}
+	node.Hidden = inferHidden(root)
+	node.TabIndex, node.HasTabIndex = inferTabIndex(root)
+	node.FocusOrder, node.HasFocusOrder = inferFocusOrder(root)
+	node.Live = inferLive(root)
+	node.NextFocus = firstNonEmptyProp(root, nextFocusPropKeys...)
+	node.PreviousFocus = firstNonEmptyProp(root, prevFocusPropKeys...)
 	for _, child := range root.Children {
 		if child == nil {
 			continue
@@ -115,6 +145,18 @@ var (
 		"a11yFocusable", "accessibilityFocusable", "focusable",
 	}
 	tabIndexPropKeys = []string{"tabIndex", "tabindex"}
+	hiddenPropKeys   = []string{
+		"hidden", "a11yHidden", "accessibilityHidden", "ariaHidden", "aria-hidden", "invisible",
+	}
+	visiblePropKeys    = []string{"visible", "a11yVisible"}
+	focusOrderPropKeys = []string{
+		"focusOrder", "a11yFocusOrder", "accessibilityFocusOrder", "tabOrder",
+	}
+	nextFocusPropKeys = []string{"nextFocus", "nextFocusID", "focusNext"}
+	prevFocusPropKeys = []string{
+		"previousFocus", "prevFocus", "previousFocusID", "focusPrevious",
+	}
+	livePropKeys = []string{"aria-live", "ariaLive", "liveRegion", "a11yLive", "live"}
 )
 
 // inferRole applies explicit role overrides first, then widget-type inference.
@@ -312,6 +354,47 @@ func inferFocusable(w *engine.WidgetNode, role Role) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+func inferHidden(w *engine.WidgetNode) bool {
+	if value, ok := inferBool(w, false, hiddenPropKeys...); ok {
+		return value
+	}
+	if value, ok := inferBool(w, true, visiblePropKeys...); ok {
+		return !value
+	}
+	if display, ok := firstNonEmptyPropOK(w, "display"); ok && strings.EqualFold(display, "none") {
+		return true
+	}
+	return false
+}
+
+func inferTabIndex(w *engine.WidgetNode) (int, bool) {
+	return propInt(w, tabIndexPropKeys...)
+}
+
+func inferFocusOrder(w *engine.WidgetNode) (int, bool) {
+	return propInt(w, focusOrderPropKeys...)
+}
+
+// inferLive normalises live-region politeness. Unknown values are treated as
+// polite, which is the safe default: the text is still announced, just without
+// interrupting.
+func inferLive(w *engine.WidgetNode) LivePoliteness {
+	value, ok := firstNonEmptyPropOK(w, livePropKeys...)
+	if !ok {
+		return LiveOff
+	}
+	switch strings.ToLower(value) {
+	case "assertive", "urgent", "high":
+		return LiveAssertive
+	case "polite", "low", "true":
+		return LivePolite
+	case "off", "none", "false":
+		return LiveOff
+	default:
+		return LivePolite
 	}
 }
 

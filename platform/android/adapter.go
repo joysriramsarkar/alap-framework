@@ -1,8 +1,15 @@
 // Package android implements the Alap platform adapter for Android.
-// It generates complete, runnable Android Studio / Gradle project scaffolding with JNI/NDK bridges and real C ABI NilRT integration.
+//
+// GenerateProject emits a complete Gradle/Android Studio project scaffold with
+// a JNI bridge and a build-only native runtime stub. The generated APK compiles
+// and installs, but it is a scaffold: alap_runtime_stub.c deliberately does not
+// execute NABC bytecode or render a real NilLang UI. See docs/PLATFORMS.md for
+// the remaining native-runtime work.
 package android
 
 import (
+	"bytes"
+	"encoding/xml"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,7 +32,10 @@ func New() *Adapter {
 	}
 }
 
-// GenerateProject builds a complete, production-ready Android Studio project structure.
+// GenerateProject builds a Gradle Android project scaffold. It intentionally
+// does not write local.properties (the CI/user toolchain supplies sdk.dir) and
+// does not ship a binary Gradle wrapper jar; gradle/wrapper/gradle-wrapper.properties
+// lets `gradle wrapper` or gradle/actions/setup-gradle pin the distribution.
 func (a *Adapter) GenerateProject(outputDir string, bytecode []byte) error {
 	appDir := filepath.Join(outputDir, "app")
 	srcMain := filepath.Join(appDir, "src", "main")
@@ -33,7 +43,9 @@ func (a *Adapter) GenerateProject(outputDir string, bytecode []byte) error {
 	cppDir := filepath.Join(srcMain, "cpp")
 	resDir := filepath.Join(srcMain, "res")
 	valuesDir := filepath.Join(resDir, "values")
+	drawableDir := filepath.Join(resDir, "drawable")
 	assetsDir := filepath.Join(srcMain, "assets")
+	wrapperDir := filepath.Join(outputDir, "gradle", "wrapper")
 
 	dirs := []string{
 		outputDir,
@@ -42,7 +54,9 @@ func (a *Adapter) GenerateProject(outputDir string, bytecode []byte) error {
 		javaPkgDir,
 		cppDir,
 		valuesDir,
+		drawableDir,
 		assetsDir,
+		wrapperDir,
 	}
 
 	for _, d := range dirs {
@@ -71,19 +85,33 @@ include(":app")
 `
 
 	// 2. Root build.gradle.kts
+	// AGP 8.7.3 + Gradle 8.9 support compileSdk 35 and JDK 17.
 	rootBuildGradle := `plugins {
-    id("com.android.application") version "8.5.0" apply false
-    id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+    id("com.android.application") version "8.7.3" apply false
+    id("org.jetbrains.kotlin.android") version "2.0.21" apply false
 }
 `
 
-	// 3. gradle.properties
+	// 3. gradle.properties (local.properties is deliberately CI-generated)
 	gradleProperties := `org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+org.gradle.parallel=true
+org.gradle.caching=true
 android.useAndroidX=true
 android.nonTransitiveRClass=true
 `
 
-	// 4. app/build.gradle.kts
+	// 4. Gradle wrapper metadata only: no binary wrapper jar is committed.
+	// Use `gradle wrapper` or gradle/actions/setup-gradle to supply Gradle.
+	gradleWrapperProperties := `distributionBase=GRADLE_USER_HOME
+distributionPath=wrapper/dists
+distributionUrl=https\://services.gradle.org/distributions/gradle-8.9-bin.zip
+networkTimeout=10000
+validateDistributionUrl=true
+zipStoreBase=GRADLE_USER_HOME
+zipStorePath=wrapper/dists
+`
+
+	// 5. app/build.gradle.kts
 	appBuildGradle := fmt.Sprintf(`plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -92,6 +120,7 @@ android.nonTransitiveRClass=true
 android {
     namespace = "%s"
     compileSdk = %d
+    ndkVersion = "27.0.12077973"
 
     defaultConfig {
         applicationId = "%s"
@@ -102,12 +131,6 @@ android {
 
         ndk {
             abiFilters.addAll(listOf("arm64-v8a", "x86_64"))
-        }
-
-        externalNativeBuild {
-            cmake {
-                cppFlags("")
-            }
         }
     }
 
@@ -135,16 +158,12 @@ android {
     }
 }
 
-dependencies {
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("com.google.android.material:material:1.12.0")
-    implementation("androidx.constraintlayout:constraintlayout:2.1.4")
-    implementation("org.json:json:20231013")
-}
+// The scaffold uses only Android platform APIs (android.app.Activity and
+// org.json), so it needs no AndroidX/Material dependencies. The Kotlin Gradle
+// plugin adds kotlin-stdlib automatically.
 `, a.PackageID, a.TargetSDK, a.PackageID, a.MinSDK, a.TargetSDK)
 
-	// 5. AndroidManifest.xml
+	// 6. AndroidManifest.xml
 	manifest := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -154,9 +173,9 @@ dependencies {
 
     <application
         android:allowBackup="true"
-        android:icon="@android:drawable/sym_def_app_icon"
+        android:icon="@drawable/ic_launcher"
         android:label="%s"
-        android:roundIcon="@android:drawable/sym_def_app_icon"
+        android:roundIcon="@drawable/ic_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.AlapApp">
         <activity
@@ -170,14 +189,15 @@ dependencies {
         </activity>
     </application>
 </manifest>
-`, a.AppName)
+`, xmlEscape(a.AppName))
 
-	// 6. AlapActivity.kt (Native Activity Loader with Dynamic View Rendering)
+	// 7. AlapActivity.kt (Native Activity loader with fallback rendering)
 	activityKt := `package io.alap.app
 
 import android.app.Activity
 import android.graphics.Color
 import android.os.Bundle
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -192,11 +212,17 @@ import org.json.JSONObject
 class AlapActivity : Activity() {
 
     companion object {
+        private const val TAG = "AlapActivity"
+        private const val ASSET_NAME = "main.nabc"
+
         init {
             try {
                 System.loadLibrary("alap_native")
             } catch (e: UnsatisfiedLinkError) {
-                // Shared library loaded dynamically at runtime
+                // The scaffold JNI library should be packaged in the APK. If it
+                // is missing, the external calls below fail and the activity
+                // falls back to an explicit error message instead of crashing.
+                Log.e(TAG, "libalap_native.so not loaded", e)
             }
         }
     }
@@ -205,6 +231,7 @@ class AlapActivity : Activity() {
     private external fun alapLoadBytecode(handle: Long, bytecode: ByteArray): Boolean
     private external fun alapGetUIJSON(handle: Long): String
     private external fun alapDispatchTouch(handle: Long, x: Float, y: Float): Boolean
+    private external fun alapDestroy(handle: Long)
 
     private var runtimeHandle: Long = 0
     private lateinit var rootContainer: LinearLayout
@@ -236,9 +263,21 @@ class AlapActivity : Activity() {
         loadAndRenderAlapApp()
     }
 
+    override fun onDestroy() {
+        if (runtimeHandle != 0L) {
+            try {
+                alapDestroy(runtimeHandle)
+            } catch (e: Throwable) {
+                Log.w(TAG, "alapDestroy failed", e)
+            }
+            runtimeHandle = 0L
+        }
+        super.onDestroy()
+    }
+
     private fun loadAndRenderAlapApp() {
         try {
-            val assetStream = assets.open("main.nabc")
+            val assetStream = assets.open(ASSET_NAME)
             val bytes = assetStream.readBytes()
             assetStream.close()
 
@@ -254,8 +293,11 @@ class AlapActivity : Activity() {
             if (uiJson.isNotEmpty() && uiJson != "{}") {
                 renderUIHierarchy(JSONObject(uiJson), rootContainer)
             } else {
+                // Build-only scaffold: the bundled native stub returns an empty
+                // UI document. This message is intentional, not a runtime claim.
                 val statusText = TextView(this).apply {
-                    text = "Alap Mobile Runtime: Bytecode loaded and running (${bytes.size} bytes)."
+                    text = "Alap Android scaffold: " + ASSET_NAME + " loaded (" + bytes.size +
+                        " bytes). The bundled native runtime is a build-only stub, so no NilLang UI is rendered."
                     textSize = 16f
                     setTextColor(Color.parseColor("#176BFF"))
                 }
@@ -263,7 +305,7 @@ class AlapActivity : Activity() {
             }
         } catch (e: Exception) {
             val errorText = TextView(this).apply {
-                text = "Alap Mobile: " + e.message
+                text = "Alap Android scaffold error: " + e.message
                 textSize = 16f
                 setTextColor(Color.RED)
             }
@@ -350,12 +392,20 @@ class AlapActivity : Activity() {
 }
 `
 
-	// 7. CMakeLists.txt
+	// 8. CMakeLists.txt
 	cmakeLists := `cmake_minimum_required(VERSION 3.22.1)
-project("alap_native")
+project("alap_native" C)
 
 add_library(alap_native SHARED
     alap_jni.c
+    alap_runtime_stub.c
+)
+
+target_include_directories(alap_native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+set_target_properties(alap_native PROPERTIES
+    C_STANDARD 11
+    C_STANDARD_REQUIRED ON
 )
 
 find_library(log-lib log)
@@ -367,13 +417,20 @@ target_link_libraries(alap_native
 )
 `
 
-	// 8. alap_jni.c
-	jniC := `#include <jni.h>
+	// 9. alap_jni.c
+	jniC := `// JNI bridge for the generated Android scaffold.
+//
+// Symbol names must stay in sync with:
+//   package io.alap.app
+//   class AlapActivity
+//   private external fun alap*
+// i.e. Java_io_alap_app_AlapActivity_<method>.
+#include <jni.h>
 #include <android/log.h>
-#include <stdlib.h>
-#include <string.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include "nilabi.h"
 
 #define LOG_TAG "Alap_JNI"
@@ -382,35 +439,49 @@ target_link_libraries(alap_native
 
 JNIEXPORT jlong JNICALL
 Java_io_alap_app_AlapActivity_alapInit(JNIEnv *env, jobject thiz) {
-    LOGI("Alap JNI: Initializing NilRT runtime instance");
+    (void)env;
+    (void)thiz;
+    LOGI("Alap JNI: creating native runtime handle");
     NilContext ctx = alap_runtime_create();
     return (jlong)(intptr_t)ctx;
 }
 
 JNIEXPORT jboolean JNICALL
 Java_io_alap_app_AlapActivity_alapLoadBytecode(JNIEnv *env, jobject thiz, jlong handle, jbyteArray bytecode) {
-    if (handle == 0) return JNI_FALSE;
+    (void)thiz;
+    if (handle == 0 || bytecode == NULL) {
+        LOGE("Alap JNI: missing runtime handle or bytecode array");
+        return JNI_FALSE;
+    }
+
     NilContext ctx = (NilContext)(intptr_t)handle;
     jsize len = (*env)->GetArrayLength(env, bytecode);
     jbyte *bytes = (*env)->GetByteArrayElements(env, bytecode, NULL);
+    if (bytes == NULL) {
+        LOGE("Alap JNI: unable to access bytecode array");
+        return JNI_FALSE;
+    }
 
-    NilResult res = alap_runtime_run(ctx, (uint8_t*)bytes, (size_t)len);
+    NilResult res = alap_runtime_run(ctx, (uint8_t *)bytes, (size_t)len);
     (*env)->ReleaseByteArrayElements(env, bytecode, bytes, JNI_ABORT);
 
     if (!res.ok) {
-        LOGE("Alap JNI: Runtime execution error: %s", res.err.message ? res.err.message : "unknown error");
+        LOGE("Alap JNI: runtime execution error: %s", res.err.message ? res.err.message : "unknown error");
         return JNI_FALSE;
     }
-    LOGI("Alap JNI: Successfully loaded and executed %d bytes of NABC bytecode", (int)len);
+    LOGI("Alap JNI: accepted %d bytes of NABC bytecode", (int)len);
     return JNI_TRUE;
 }
 
 JNIEXPORT jstring JNICALL
 Java_io_alap_app_AlapActivity_alapGetUIJSON(JNIEnv *env, jobject thiz, jlong handle) {
-    if (handle == 0) return (*env)->NewStringUTF(env, "{}");
+    (void)thiz;
+    if (handle == 0) {
+        return (*env)->NewStringUTF(env, "{}");
+    }
     NilContext ctx = (NilContext)(intptr_t)handle;
-    char* jsonStr = alap_runtime_get_ui_json(ctx);
-    if (!jsonStr) {
+    char *jsonStr = alap_runtime_get_ui_json(ctx);
+    if (jsonStr == NULL) {
         return (*env)->NewStringUTF(env, "{}");
     }
     jstring res = (*env)->NewStringUTF(env, jsonStr);
@@ -420,13 +491,136 @@ Java_io_alap_app_AlapActivity_alapGetUIJSON(JNIEnv *env, jobject thiz, jlong han
 
 JNIEXPORT jboolean JNICALL
 Java_io_alap_app_AlapActivity_alapDispatchTouch(JNIEnv *env, jobject thiz, jlong handle, jfloat x, jfloat y) {
-    if (handle == 0) return JNI_FALSE;
+    (void)env;
+    (void)thiz;
+    if (handle == 0) {
+        return JNI_FALSE;
+    }
     NilContext ctx = (NilContext)(intptr_t)handle;
     return alap_runtime_dispatch_touch(ctx, (float)x, (float)y) ? JNI_TRUE : JNI_FALSE;
 }
+
+JNIEXPORT void JNICALL
+Java_io_alap_app_AlapActivity_alapDestroy(JNIEnv *env, jobject thiz, jlong handle) {
+    (void)env;
+    (void)thiz;
+    if (handle != 0) {
+        alap_runtime_destroy((NilContext)(intptr_t)handle);
+    }
+}
 `
 
-	// 9. nilabi.h header inside cpp directory
+	// 10. alap_runtime_stub.c
+	// Build-only fallback implementation. This is NOT the NilLang runtime.
+	stubC := `// alap_runtime_stub.c — SCAFFOLD ONLY, NOT A NILRUNTIME IMPLEMENTATION.
+//
+// The generated Android app links against these symbols so that a plain
+// ` + "`gradle :app:assembleDebug`" + ` can produce an APK. The stub accepts bytecode,
+// reports it as loaded, and returns an empty UI document ("{}"). It does not
+// execute NABC instructions, manage state, render widgets, or dispatch events.
+//
+// Replace this translation unit with the real NilRT/Alap runtime library when
+// native Android execution is implemented.
+#include <jni.h>
+#include <android/log.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+#include "nilabi.h"
+
+#define LOG_TAG "AlapRuntimeStub"
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+
+#define ALAP_SCAFFOLD_MAGIC 0x414C4150u /* "ALAP" */
+
+typedef struct AlapScaffoldContext {
+    uint32_t magic;
+    size_t   bytecode_len;
+    bool     bytecode_loaded;
+} AlapScaffoldContext;
+
+static AlapScaffoldContext *scaffold_context(NilContext opaque) {
+    AlapScaffoldContext *ctx = (AlapScaffoldContext *)opaque;
+    if (ctx == NULL || ctx->magic != ALAP_SCAFFOLD_MAGIC) {
+        return NULL;
+    }
+    return ctx;
+}
+
+NilContext alap_runtime_create(void) {
+    AlapScaffoldContext *ctx = (AlapScaffoldContext *)calloc(1, sizeof(*ctx));
+    if (ctx == NULL) {
+        LOGE("unable to allocate scaffold runtime context");
+        return NULL;
+    }
+    ctx->magic = ALAP_SCAFFOLD_MAGIC;
+    LOGW("created build-only scaffold runtime context (no NilLang execution)");
+    return (NilContext)ctx;
+}
+
+void alap_runtime_destroy(NilContext opaque) {
+    AlapScaffoldContext *ctx = scaffold_context(opaque);
+    if (ctx == NULL) {
+        return;
+    }
+    ctx->magic = 0;
+    free(ctx);
+    LOGI("destroyed scaffold runtime context");
+}
+
+NilResult alap_runtime_run(NilContext opaque, uint8_t *nabc, size_t nabc_len) {
+    NilResult result;
+    memset(&result, 0, sizeof(result));
+
+    AlapScaffoldContext *ctx = scaffold_context(opaque);
+    if (ctx == NULL) {
+        result.ok = false;
+        result.err.code = 1;
+        result.err.message = "invalid scaffold runtime context";
+        return result;
+    }
+    if (nabc == NULL && nabc_len > 0) {
+        result.ok = false;
+        result.err.code = 2;
+        result.err.message = "null bytecode buffer";
+        return result;
+    }
+
+    ctx->bytecode_len = nabc_len;
+    ctx->bytecode_loaded = true;
+    result.ok = true;
+    LOGW("accepted %zu NABC bytes; scaffold stub does not execute bytecode", nabc_len);
+    return result;
+}
+
+bool alap_runtime_dispatch_touch(NilContext opaque, float x, float y) {
+    (void)x;
+    (void)y;
+    if (scaffold_context(opaque) == NULL) {
+        return false;
+    }
+    LOGW("touch dispatch ignored by build-only scaffold stub");
+    return false;
+}
+
+char *alap_runtime_get_ui_json(NilContext opaque) {
+    if (scaffold_context(opaque) == NULL) {
+        return NULL;
+    }
+    char *json = (char *)malloc(3);
+    if (json == NULL) {
+        return NULL;
+    }
+    memcpy(json, "{}", 3);
+    return json;
+}
+`
+
+	// 11. nilabi.h header inside cpp directory
 	nilabiH := `#pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -436,6 +630,9 @@ Java_io_alap_app_AlapActivity_alapDispatchTouch(JNIEnv *env, jobject thiz, jlong
 extern "C" {
 #endif
 
+// C ABI expected by the generated JNI bridge. In a scaffold build these
+// symbols are supplied by alap_runtime_stub.c; a real NilRT port must provide
+// the same contract without the stub translation unit.
 typedef void* NilContext;
 
 typedef struct NilError {
@@ -464,12 +661,12 @@ char*      alap_runtime_get_ui_json(NilContext ctx);
 #endif
 `
 
-	// 10. res/values/styles.xml & strings.xml
+	// 12. res/values/styles.xml & strings.xml
 	stringsXml := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">%s</string>
 </resources>
-`, a.AppName)
+`, xmlEscape(a.AppName))
 
 	stylesXml := `<?xml version="1.0" encoding="utf-8"?>
 <resources>
@@ -479,19 +676,52 @@ char*      alap_runtime_get_ui_json(NilContext ctx);
 </resources>
 `
 
+	iconXml := `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:fillColor="#176BFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,12h24v24h-24z" />
+</vector>
+`
+
+	proguardRules := `# Generated scaffold: release shrinking is disabled.
+# Add keep rules here when the real NilRT native/runtime libraries are linked.
+`
+
+	gitignore := `# Generated by alap build android
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+`
+
 	// Write all files
 	fileMap := map[string]string{
-		filepath.Join(outputDir, "settings.gradle.kts"): settingsGradle,
-		filepath.Join(outputDir, "build.gradle.kts"):    rootBuildGradle,
-		filepath.Join(outputDir, "gradle.properties"):   gradleProperties,
-		filepath.Join(appDir, "build.gradle.kts"):       appBuildGradle,
-		filepath.Join(srcMain, "AndroidManifest.xml"):   manifest,
-		filepath.Join(javaPkgDir, "AlapActivity.kt"):    activityKt,
-		filepath.Join(cppDir, "CMakeLists.txt"):         cmakeLists,
-		filepath.Join(cppDir, "alap_jni.c"):             jniC,
-		filepath.Join(cppDir, "nilabi.h"):               nilabiH,
-		filepath.Join(valuesDir, "strings.xml"):         stringsXml,
-		filepath.Join(valuesDir, "styles.xml"):          stylesXml,
+		filepath.Join(outputDir, "settings.gradle.kts"):        settingsGradle,
+		filepath.Join(outputDir, "build.gradle.kts"):           rootBuildGradle,
+		filepath.Join(outputDir, "gradle.properties"):          gradleProperties,
+		filepath.Join(wrapperDir, "gradle-wrapper.properties"): gradleWrapperProperties,
+		filepath.Join(outputDir, ".gitignore"):                 gitignore,
+		filepath.Join(appDir, "build.gradle.kts"):              appBuildGradle,
+		filepath.Join(appDir, "proguard-rules.pro"):            proguardRules,
+		filepath.Join(srcMain, "AndroidManifest.xml"):          manifest,
+		filepath.Join(javaPkgDir, "AlapActivity.kt"):           activityKt,
+		filepath.Join(cppDir, "CMakeLists.txt"):                cmakeLists,
+		filepath.Join(cppDir, "alap_jni.c"):                    jniC,
+		filepath.Join(cppDir, "alap_runtime_stub.c"):           stubC,
+		filepath.Join(cppDir, "nilabi.h"):                      nilabiH,
+		filepath.Join(valuesDir, "strings.xml"):                stringsXml,
+		filepath.Join(valuesDir, "styles.xml"):                 stylesXml,
+		filepath.Join(drawableDir, "ic_launcher.xml"):          iconXml,
 	}
 
 	for path, content := range fileMap {
@@ -500,13 +730,23 @@ char*      alap_runtime_get_ui_json(NilContext ctx);
 		}
 	}
 
-	// Write compiled bytecode into app/src/main/assets/main.nabc
-	if len(bytecode) > 0 {
-		assetPath := filepath.Join(assetsDir, "main.nabc")
-		if err := os.WriteFile(assetPath, bytecode, 0644); err != nil {
-			return fmt.Errorf("failed writing asset %s: %w", assetPath, err)
-		}
+	// Always write the asset: an empty input still produces a valid scaffold
+	// that the activity can open, and ValidateProject can check the asset.
+	if len(bytecode) == 0 {
+		bytecode = []byte("NABC")
+	}
+	assetPath := filepath.Join(assetsDir, "main.nabc")
+	if err := os.WriteFile(assetPath, bytecode, 0644); err != nil {
+		return fmt.Errorf("failed writing asset %s: %w", assetPath, err)
 	}
 
 	return nil
+}
+
+func xmlEscape(s string) string {
+	var buf bytes.Buffer
+	if err := xml.EscapeText(&buf, []byte(s)); err != nil {
+		return s
+	}
+	return buf.String()
 }

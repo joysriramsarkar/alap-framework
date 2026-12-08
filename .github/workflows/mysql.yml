@@ -1,0 +1,52 @@
+name: MySQL integration
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+    branches: [ master, main ]
+  workflow_dispatch:
+
+jobs:
+  mysql:
+    name: Real MySQL ORM integration
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: alap
+          MYSQL_USER: alap
+          MYSQL_PASSWORD: alap
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -u alap -palap"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout canonical NilLang dependency
+        uses: actions/checkout@v4
+        with:
+          repository: joysriramsarkar/nilLang
+          path: nilLang-dep
+      - name: Setup canonical NilLang sibling
+        shell: bash
+        run: |
+          mkdir -p ../nilLang
+          cp -R nilLang-dep/* ../nilLang/
+          rm -rf nilLang-dep
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.0'
+          cache: true
+      - name: Run live MySQL integration
+        env:
+          TEST_MYSQL_DSN: alap:alap@tcp(127.0.0.1:3306)/alap?parseTime=true
+          TEST_MYSQL_DRIVER: mysql
+          TEST_MYSQL_DIALECT: mysql
+        run: go test -tags mysql_integration ./data/orm -run '^TestSQLDriverMySQLIntegration$' -count=1 -v

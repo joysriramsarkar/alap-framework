@@ -59,8 +59,11 @@ in the `nilLang` repository. Alap should therefore:
 - [x] Renderer backend abstraction with a reference `SoftwareRenderer`; existing
       `Canvas` API preserved. GPU/Vulkan/Metal backends remain future work.
 - [x] Accessibility groundwork: `ui/a11y` semantic nodes, role inference,
-      overrides, validation issues and escaped tree dump. No screen-reader or
-      focus/action bridge yet.
+      overrides, validation issues and escaped tree dump.
+  - [x] Deterministic focus traversal, action dispatcher, bounded live-region
+        announcer, duplicate-ID/focus-cycle validation.
+  - [ ] Platform screen-reader bridge, key/event loop integration, real
+        announcement delivery.
 
 ## Milestone 4 — Convergence on canonical NilLang
 
@@ -99,14 +102,20 @@ legacy pipeline by default.
 
 ## Milestone 5 — Platform readiness
 
-- [ ] Android/iOS adapters validated on real toolchains (build, not flash).
+- [~] Android/iOS adapters validated on real toolchains (build, not flash).
   - [x] Generated-project static consistency checks (Kotlin/JNI/CMake symbols,
         asset presence, stale ABI prefix rejection) for Android and iOS.
+  - [x] Android scaffold Gradle/NDK project builds a debug APK in CI, with a
+        clearly labelled native-runtime stub and no fake NABC execution.
+  - [ ] Real Android native runtime/JNI execution, emulator/device tests, iOS
+        Xcode project generation/signing and simulator/device validation.
 - [~] Onuron adapter against the real `nilhal`/`nilui`/`nilbus`.
   - [x] Deny-by-default capabilities, explicit grant/revoke, manifest parsing,
         provider/broker interface and permission errors.
-  - [ ] Real nilrt permission broker, user consent, signature-before-permission
-        flow and live Onuron service integration.
+  - [x] RPC-backed `NilRTProvider` over nilbus: bounded JSON, timeout/cache,
+        fail-closed decisions, grant/revoke/invalidation and fake-bus tests.
+  - [ ] Real nilrt service deployment, user-consent UI, bus-peer authentication,
+        signature-before-permission flow, push revocation and live integration.
 - [x] Linux packaging smoke tests in CI (generated project, shell syntax, NABC
       runner, optional `appimagetool`). Real AppImage/Flatpak release builds
       remain environment-gated.
@@ -124,9 +133,12 @@ legacy pipeline by default.
 - [x] Real SQLite/Postgres pools: canonical NilLang `RealDBPool` exposed by
       `data/db`; SQLite transactions tested; live PostgreSQL CI job added.
   - [x] `data/orm.SQLDriver` real driver adapter with dialect-aware rebinding;
-        SQLite execution tested, PostgreSQL/MySQL server coverage remains gated.
-  - [ ] `data/migration` transactional/locking/drift redesign and full
-        cross-dialect parity.
+        SQLite local tests plus PostgreSQL/MySQL live CI workflows.
+  - [x] `data/migration.SQLRunner`: checksums/drift detection, per-migration
+        transactions, PostgreSQL advisory lock, SQLite/MySQL lock table,
+        concurrent-runner tests.
+  - [ ] MySQL DDL atomicity limits, Postgres live migration run, exhaustive
+        cross-dialect/planner parity.
 - [x] Concurrent load tests for the rate limiter; trusted-proxy client-IP
       resolution stops spoofed `X-Forwarded-For` from being trusted by default.
 - [x] Session store (`web/session`): secure random IDs, TTL/idle expiry,
@@ -136,12 +148,18 @@ legacy pipeline by default.
       detection and shared-params backtracking fix.
 - [x] NilPM artifact pipeline: resolved-URL download, SHA-256/SRI verification,
       atomic cache, lockfile verification, `InstallFromLock`.
-  - [ ] Registry discovery, semver solver/transitive resolution, signatures/
-        trust root, extraction and cross-process cache locking.
+  - [x] Strict semver parse/compare/constraints; registry index fetch, transitive
+        resolution with cycle/conflict detection; Ed25519 trust store; safe
+        tar.gz extraction and atomic `PackageInstaller`.
+  - [ ] Public registry discovery/auth, trust-root distribution/rotation,
+        backtracking solver, CLI wiring, cross-process cache locking, package
+        lifecycle hooks.
 - [x] Scheduler reliability: panic recovery, per-task contexts, `SpawnContext`/
       `TrySpawn`, graceful `Shutdown`, queue accounting, stats and race tests.
   - [ ] Forcible termination of context-ignoring tasks is not possible without
         process isolation.
+- [x] In-process benchmarks and bounded soak invariants (`tests/soak`), weekly
+      CI workflow. Not production capacity proof; no real sockets/HTTP/TLS/disk.
 
 ---
 

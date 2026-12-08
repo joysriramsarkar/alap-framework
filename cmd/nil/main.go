@@ -569,7 +569,8 @@ func buildAndroid() {
 	fmt.Printf("✓ Android Gradle project generated → %s/\n", outDir)
 	fmt.Printf("  • App module: %s/app\n", outDir)
 	fmt.Printf("  • Bytecode bundled: %d bytes in assets/main.nabc\n", len(bytecode))
-	fmt.Printf("  • Build command: cd %s && ./gradlew assembleDebug\n\n", outDir)
+	fmt.Printf("  • Build command: cd %s && gradle :app:assembleDebug\n", outDir)
+	fmt.Printf("    (or run `gradle wrapper` once to create a local ./gradlew)\n\n")
 }
 
 func buildIOS() {

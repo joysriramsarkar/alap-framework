@@ -1,0 +1,62 @@
+name: Soak Benchmarks
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Weekly, Monday 03:00 UTC. Advisory signal, not a release gate.
+    - cron: '0 3 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: soak-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOWORK: "off"
+
+jobs:
+  soak:
+    name: Soak benchmarks & race invariants
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout nilLang dependency
+        uses: actions/checkout@v4
+        with:
+          repository: joysriramsarkar/nilLang
+          path: nilLang-dep
+
+      - name: Setup nilLang sibling directory
+        shell: bash
+        run: |
+          mkdir -p ../nilLang
+          cp -R nilLang-dep/* ../nilLang/
+          rm -rf nilLang-dep
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify module dependencies
+        run: go mod verify
+
+      - name: Run soak benchmarks
+        run: go test -run '^$' -bench . -benchtime=100ms -count=1 ./tests/soak
+
+      - name: Run race invariants
+        run: >-
+          go test -race -short -count=1
+          ./web/router
+          ./web/middleware
+          ./web/websocket
+          ./web/session
+          ./runtime/scheduler
+          ./tests/soak

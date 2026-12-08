@@ -49,8 +49,25 @@ a.Shutdown()
 with `SetCapabilityProvider`, or call `GrantCapabilities` from trusted host code.
 `ParseManifestPermissions` only parses; `ApplyManifestPermissions` requires an
 explicit provider and fails closed. `RevokeCapability` records a local deny
-override that wins over a permissive provider. A real nilrt broker is still
-required for production.
+override that wins over a permissive provider.
+
+`NilRTProvider` is an RPC-backed provider over `nilbus`:
+
+```go
+provider := onuron.NewNilRTProvider(onuron.NilRTProviderConfig{
+    Client:    busClient,
+    AppID:     "org.example.app",
+    PackageID: "org.example.app@1.0.0",
+    CacheTTL:  30 * time.Second,
+})
+adapter.SetCapabilityProvider(provider)
+```
+
+It validates service/method targets, bounds request/response JSON (8 KiB),
+denies on RPC error/malformed/oversized responses, and supports explicit
+`Request`/`Grant`/`Revoke` with cache invalidation. The real nilrt service,
+user-consent UI, bus-peer authentication and push revocation remain external
+integration work; app/package IDs are metadata, not authentication.
 
 ### Onuron subpackages
 
@@ -64,17 +81,23 @@ required for production.
 
 ## Android (`platform/android`)
 
-`GenerateProject` emits a Gradle project containing the generated Java/Kotlin
-host, JNI/NDK glue, `assets/` (bytecode + resources), and an Android manifest.
+`GenerateProject` emits a Gradle project containing the generated Kotlin host,
+JNI/NDK glue, CMake/NDK configuration, `assets/` (bytecode + resources),
+launcher icon and Android manifest. Versions are pinned for AGP 8.7.3 / Gradle
+8.9 / NDK 27.0.12077973.
 
 ```bash
 alap build android
+cd build/android && gradle :app:assembleDebug
 ```
 
-The generated app loads the bytecode through the JNI glue and `nilabi.h`
-header generated into the project's own `cpp/` directory (there is no
-top-level abi package in this repo), and can honour `permissions`
-declared in `alap.yaml`.
+The generated native code includes a clearly labelled **scaffold-only**
+`alap_runtime_stub.c` providing the declared `alap_runtime_*` JNI symbols; it
+returns empty UI JSON and does **not** execute NABC or render NilLang UI. The
+scaffold is validated to compile and package into a debug APK by
+`.github/workflows/android.yml`; emulator/device runtime testing and the real
+native runtime are still pending. `local.properties` is intentionally not
+generated; the toolchain supplies `sdk.dir`.
 
 ---
 
@@ -134,7 +157,7 @@ versioned ABI.
 | Adapter | Maturity |
 |---------|----------|
 | Onuron | Functional prototype (host simulation); deny-by-default capabilities; signed legacy bundle |
-| Android | Project generator + JNI bridge; static symbol/ABI validation; not device-tested |
+| Android | Scaffold Gradle/NDK project builds a debug APK in CI; native runtime is a stub; not device-tested |
 | iOS | Project generator; static consistency checks; not Xcode/device-tested |
 | Linux | Project generator; shell syntax + NABC runner checks; `appimagetool` test is environment-gated |
 | Web | Functional (routing/middleware/SSR/sessions); NABC host bundle, canonical Wasm is opt-in |

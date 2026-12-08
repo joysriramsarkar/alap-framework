@@ -28,10 +28,11 @@ language. It combines:
 - **Go-inspired concurrency** — tasks, actors, scheduler, channels (`Channel<T>`).
 - **Multi-platform native adapters** — Onuron, Android (JNI/NDK), iOS
   (Metal/Swift), and Linux (Wayland/X11/AppImage/Flatpak).
-- **A full web framework** — radix routing, middleware, SSR, SSE, WebSocket.
-- **A prototype data layer** — parameterised query builder, an in-memory
-  prototype transaction boundary (no real database driver; see
-  `docs/DATA.md`), and migrations.
+- **A full web framework** — radix routing with conflict/fuzz checks, middleware,
+  trusted-proxy rate limiting, secure sessions, SSR, SSE, WebSocket, TLS.
+- **A real database layer** — parameterised/dialect-aware query builder,
+  `database/sql` driver adapter, canonical NilLang SQLite/PostgreSQL pools, and
+  transactional migrations with checksum/lock support (see `docs/DATA.md`).
 
 The toolchain compiles `.nil` source through a conventional pipeline:
 
@@ -49,7 +50,7 @@ source.nil ──lexer──▶ tokens ──parser──▶ AST ──type-chec
 | **Maturity** | Early-alpha / experimental. Interfaces may change. |
 | **Canonical language** | **`nilLang` (Go)** — this repo's compiler is *not* canonical. |
 | **Relationship** | See [`RELATIONSHIP.md`](./RELATIONSHIP.md) and [`docs/ROADMAP.md`](./docs/ROADMAP.md). |
-| **Known gaps** | Limited error handling, limited standard library, its **own** compiler/VM today. The type checker is enforced: `alap check`, `alap run`, builds, and `alapc` abort on type errors. |
+| **Known gaps** | Its **own** legacy compiler/VM remains the default; canonical NilLang is opt-in (`alapc -canonical`). UI bridge, full stdlib/`Result` parity, real platform runtimes and production validation remain incomplete. The legacy type checker is enforced: `alap check`, `alap run`, builds, and `alapc` abort on type errors. |
 
 Planned direction: converge on the canonical nilLang compiler/runtime step by
 step while keeping Alap's unique value (UI engine, platform adapters, web
@@ -67,6 +68,7 @@ alap-framework/
 │   └── nills/          # Language Server Protocol daemon (LSP)
 ├── compiler/
 │   ├── ast/            # Abstract Syntax Tree nodes
+│   ├── canonical/      # Canonical NilLang check/run/WASM bridge (opt-in)
 │   ├── codegen/        # NABC bytecode generator & serializer
 │   ├── formatter/      # Canonical code formatter
 │   ├── lexer/          # Tokenizer
@@ -74,9 +76,10 @@ alap-framework/
 │   ├── parser/         # Recursive-descent parser
 │   └── types/          # Static type checker (fatal on error in the CLI pipelines)
 ├── data/
-│   ├── migration/      # Versioned schema migrations
-│   └── orm/            # Prototype SQL query builder (no real DB driver)
-├── pkg/manager/        # NilPM package & lockfile manager (alap.yaml / alap.lock)
+│   ├── db/             # Canonical NilLang real SQLite/PostgreSQL pools
+│   ├── migration/      # In-memory + transactional SQL migration runner
+│   └── orm/            # Dialect-aware query builder + database/sql adapter
+├── pkg/manager/        # NilPM: lockfile, artifacts, semver, index, signatures, extraction
 ├── platform/
 │   ├── android/        # Android Studio / Gradle project generator & JNI bridge
 │   ├── ios/            # iOS Swift / Metal view hierarchy generator
@@ -90,10 +93,10 @@ alap-framework/
 │   ├── scheduler/      # Cooperative task scheduler
 │   └── vm/             # Stack-based NABC bytecode virtual machine
 ├── stdlib/             # crypto, database, fs, json, log, math, net, time
-├── ui/                 # Declarative UI engine (engine, layout, state, render, theme, widgets, animation)
-├── web/                # HTTP server, radix router, middleware, SSR, SSE, WebSocket
+├── ui/                 # Declarative UI engine (engine, layout, state, render, a11y, theme, widgets, animation)
+├── web/                # HTTP server, router, middleware, sessions, forms, SSR, SSE, WebSocket
 ├── examples/           # calculator, counter, hello, pos, social, todo, web-app
-├── tests/              # End-to-end integration tests
+├── tests/              # End-to-end integration tests + tests/soak benchmarks
 └── docs/               # In-depth guides (architecture, CLI, language, platforms, web, data, testing)
 ```
 

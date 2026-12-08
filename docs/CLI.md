@@ -86,7 +86,7 @@ adapter's `GenerateProject`:
 | Target | Adapter | Output |
 |--------|---------|--------|
 | `onuron` (alias `nilos`) | `platform/onuron` | Onuron `.nilax` bundle + native runtime |
-| `android` | `platform/android` | Android Studio / Gradle project + JNI bridge |
+| `android` | `platform/android` | Gradle/NDK scaffold + JNI bridge; debug APK buildable in CI, native runtime is a stub |
 | `ios` | `platform/ios` | iOS Swift / Metal bundle |
 | `linux` | `platform/linux` | AppImage / Flatpak desktop bundle |
 | `web` | `platform/web` | Web bundle: `build/web/index.html` + `main.nabc` (NABC bytecode, not WebAssembly) |
@@ -120,8 +120,13 @@ Manage dependencies through `pkg/manager` (NilPM). Only
 `alap add <pkg>` adds a dependency. `Install` still leaves artifact integrity
 as `unresolved` when it has no resolved URL. The lower-level
 `InstallFromLock(ctx, registry)` downloads resolved artifacts, verifies
-SHA-256/SRI integrity, and atomically caches them. Registry discovery, semver
-solving and signature trust roots are not implemented.
+SHA-256/SRI integrity, and atomically caches them.
+
+The standalone package layer also provides strict semver constraints, a signed
+registry-index format with transitive resolution, Ed25519 trust stores, safe
+tar.gz extraction, and atomic `PackageInstaller`. These APIs are not yet wired
+into the CLI; public registry discovery/authentication and trust-root
+distribution are not implemented.
 
 ---
 

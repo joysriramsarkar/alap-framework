@@ -150,16 +150,39 @@ before sharing generated queries across drivers.
 
 ## Migrations (`data/migration`)
 
-```go
-runner := migration.NewRunner().
-    Register(migration.Migration{Version: 1, Name: "create_users", Up: createUsers}).
-    Register(migration.Migration{Version: 2, Name: "add_index",    Up: addIndex})
+There are two layers:
 
-applied := runner.Up()   // returns the versions applied, in order
+1. The original in-memory `Runner` (ordered versions only; no database).
+2. `SQLRunner`, a real `database/sql` runner with transactional bookkeeping.
+
+```go
+runner, err := migration.NewSQLRunner(db, migration.SQLite)
+if err != nil { return err }
+if err := runner.Register(migration.Migration{
+    Version: 1,
+    Name:    "create_users",
+    UpSQL:   `CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)`,
+    DownSQL: `DROP TABLE users`,
+}); err != nil { return err }
+
+applied, err := runner.Migrate(ctx)
 ```
 
-`Up()` applies registered migrations in version order and returns the list of
-applied versions — suitable for asserting in tests.
+`SQLRunner` provides:
+
+- migrations table (`schema_migrations` by default) with version, name,
+  SHA-256 checksum, applied timestamp;
+- version ordering, duplicate/registration validation, checksum-drift detection;
+- one transaction per migration + bookkeeping row (rollback on failure);
+- PostgreSQL advisory lock; SQLite/MySQL portable lock table with lease;
+- `Migrate`, `Down`, `DownTo`, `Status`, `Validate`.
+
+Migration SQL is one statement per migration for pgx extended protocol
+compatibility. MySQL DDL implicitly commits, so DDL + bookkeeping is not truly
+atomic there; the version is not recorded on failure, but partial DDL may remain.
+PostgreSQL live execution is gated by `TEST_POSTGRES_DSN`; SQLite is tested
+locally and concurrently. The legacy `NewRunner`/`Up` API remains available for
+in-memory tests but provides no durability or locking.
 
 ---
 
@@ -228,8 +251,12 @@ resp, _ := net.Fetch("GET", url, map[string]string{"Accept": "application/json"}
 
 ## Status
 
-The prototype `data/orm` + `data/migration` + embedded database layers are
-tested at builder/migration/DB level. Separate `data/db` uses real canonical
-NilLang SQLite/PostgreSQL pools and transactions; PostgreSQL live verification,
-cross-driver `data/orm` adapters, full schema introspection, and production
-capacity validation are still pending. See [`ROADMAP.md`](./ROADMAP.md).
+The `data/orm` query builder plus `SQLDriver` are tested against real SQLite
+locally; PostgreSQL and MySQL/MariaDB live tests are separate CI workflows
+(`postgres.yml`, `mysql.yml`). `data/db` uses canonical NilLang SQLite/PostgreSQL
+pools and transactions. `data/migration.SQLRunner` adds transactional
+bookkeeping, checksum drift detection and concurrency locks; MySQL DDL atomicity
+is limited by the server. The embedded `stdlib/database` and the legacy
+in-memory `Runner` remain lightweight prototypes. Full schema introspection,
+an exhaustive semver-style database migration planner, and production capacity
+validation are still pending. See [`ROADMAP.md`](./ROADMAP.md).
