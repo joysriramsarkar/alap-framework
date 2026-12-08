@@ -13,7 +13,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest, windows-latest, macos-latest ]
+        # Intel macOS runner avoids chronic arm64 queue cancellations while
+        # still exercising the macOS toolchain and tests.
+        os: [ ubuntu-latest, windows-latest, macos-15-intel ]
 
     steps:
       - name: Checkout repository
