@@ -117,9 +117,11 @@ Starts the language server (`compiler/lsp`).
 
 Manage dependencies through `pkg/manager` (NilPM). Only
 `alap pm install` is wired up (other subcommands are rejected);
-`alap add <pkg>` adds a dependency. Lockfile entries label integrity as
-`unresolved`: no artifact is downloaded or hashed, so the lock provides no
-integrity guarantee yet.
+`alap add <pkg>` adds a dependency. `Install` still leaves artifact integrity
+as `unresolved` when it has no resolved URL. The lower-level
+`InstallFromLock(ctx, registry)` downloads resolved artifacts, verifies
+SHA-256/SRI integrity, and atomically caches them. Registry discovery, semver
+solving and signature trust roots are not implemented.
 
 ---
 
@@ -133,6 +135,9 @@ alapc [flags] [input.nil] [output.nabc]
   -run           Compile and run immediately
   -check         Type-check only
   -dump          Print AST and bytecode disassembly
+  -nabc          Run serialized NABC bytecode (requires -run)
+  -canonical     Use canonical NilLang check/run (no Alap extensions)
+  -capability c  Grant a canonical capability (repeatable)
 ```
 
 Examples:
@@ -142,9 +147,15 @@ alapc -check src/main.nil
 alapc src/main.nil out/main.nabc
 alapc -run src/main.nil
 alapc -dump src/main.nil
+alapc -nabc -in out/main.nabc -run
+alapc -canonical -check src/main.nil
+alapc -canonical -run -capability stdout src/main.nil
 ```
 
-The positional form `alapc in.nil out.nabc` is also accepted.
+The positional form `alapc in.nil out.nabc` is also accepted. `-canonical` is
+opt-in; it rejects legacy Alap UI syntax rather than falling back to the Alap
+pipeline. `-canonical` currently supports `-check` and `-run`; `-out`/`-dump`
+return an error instead of emitting a misleading artifact.
 
 ---
 

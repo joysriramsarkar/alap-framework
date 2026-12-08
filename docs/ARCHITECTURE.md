@@ -24,6 +24,12 @@ source.nil
   ▼  runtime/vm          → program output + *engine.UITree
 ```
 
+This is the **legacy Alap default pipeline**. Canonical NilLang is opt-in via
+`alapc -canonical` / `ALAP_CANONICAL_FRONTEND=1` and runs canonical
+`frontend.Check` → canonical compiler/HIR/MIR where applicable → canonical VM or
+WASM. There is no silent fallback between the two. The ownership matrix and
+migration gates live in [`CONVERGENCE.md`](./CONVERGENCE.md).
+
 Each stage is independently testable and occupies its own package.
 
 | Package | Responsibility | Entry point |
@@ -86,7 +92,7 @@ A stack-based interpreter over `Module`:
 | Package | Model |
 |---------|-------|
 | `runtime/actor` | Isolated actors with buffered mailboxes; `Send` (fire-and-forget) and `Ask` (reply awaited). |
-| `runtime/scheduler` | Worker pool that multiplexes `Task`s; `Spawn` + `Await`/`AwaitTimeout`. |
+| `runtime/scheduler` | Worker pool that multiplexes `Task`s; `Spawn`/`SpawnContext`/`TrySpawn`, panic recovery, per-task contexts, `Await`/`AwaitContext`/`AwaitTimeout`, graceful `Shutdown`, stats. |
 | `runtime/gc` | Allocation tracking and telemetry (`TrackAlloc`, `TrackFree`, `Collect`, `GetStats`). |
 | `vm.Channel` | Go-channel-backed `Channel<T>` (`NewChannel`, `Send`, `Recv`). |
 
@@ -106,7 +112,8 @@ snippets, plus `:` commands.
 | `ui/engine` | The tree model. `UITree` (`BeginNode`/`EndNode`/`SetProp`/`SetEvent`) and `WidgetNode` (props, children, bounds, events), plus hit-testing, touch dispatch, and JSON export. |
 | `ui/layout` | Flex/leaf layout. `ComputeLayout(root, ctx)` assigns `Bounds`. |
 | `ui/state` | Reactive primitives. `Signal` (`Get`/`Set`/`Subscribe`), `Store`, and a `Reconciler` that diffs old/new trees into mutations. |
-| `ui/render` | Software rasteriser (`Canvas`, `DrawRect`, `DrawRoundedRect`, gradients, hex colour parsing). |
+| `ui/render` | Software rasteriser (`Canvas`, `DrawRect`, `DrawRoundedRect`, gradients, hex colour parsing) plus a `Renderer` abstraction with a reference `SoftwareRenderer`. |
+| `ui/a11y` | Accessibility semantics groundwork: semantic node extraction, role inference/overrides, validation issues and an escaped tree dump. |
 | `ui/theme` | `LightTheme()` / `DarkTheme()` colour palettes and tokens. |
 | `ui/widgets` | Builder helpers: `Column`, `Row`, `Text`, `Button`, `TextInput`, `Image`, `Card`, `Divider`, `Spacer`, `Switch`. |
 | `ui/animation` | Easing functions (`Linear`, `EaseInQuad`, `EaseOutQuad`, `EaseInOutCubic`, `Spring`) and `Interpolate`. |
@@ -137,19 +144,22 @@ exposes `New()` and `GenerateProject(outputDir, bytecode)`.
 
 ## 7. Web and data
 
-- `web/*` — HTTP server, radix router, middleware chain, SSR, SSE, WebSocket.
-  See [`WEB.md`](./WEB.md).
-- `data/*` and `stdlib/database` — prototype query builder (identifier /
-  operator allowlist, parameterised values), an in-memory prototype
-  transaction boundary with no real DB driver, and migrations. See
-  [`DATA.md`](./DATA.md).
+- `web/*` — HTTP server, radix router, middleware chain, sessions, forms, SSR,
+  SSE, WebSocket, TLS. See [`WEB.md`](./WEB.md).
+- `data/*` and `stdlib/database` — dialect-aware query builder with a real
+  `database/sql` driver adapter, canonical real SQLite/PostgreSQL pools
+  (`data/db`), an in-memory prototype transaction boundary, and migrations.
+  See [`DATA.md`](./DATA.md).
 
 ---
 
 ## 8. Package manager
 
 `pkg/manager` implements **NilPM** against `alap.yaml` and `alap.lock`:
-`Install`, `Add`, `Remove`, `List`, `Audit`, and `PackageArchive`.
+`Install`, `Add`, `Remove`, `List`, `Audit`, and `PackageArchive`. Resolved
+artifacts can be downloaded, SHA-256/SRI verified, atomically cached and
+installed via `InstallFromLock`; registry discovery, semver solving and
+signature trust roots are not implemented yet.
 
 ---
 

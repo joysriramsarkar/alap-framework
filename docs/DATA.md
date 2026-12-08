@@ -42,13 +42,56 @@ SELECT id, customer_id, total, status FROM orders WHERE status = $1 AND total >=
 | `Table(name)` | Begin a query against a table. |
 | `Select(cols...)` | Projection (defaults to `*`). |
 | `Where(col, op, val)` | Add a predicate; `col`/`op` are validated (see above). |
-| `Limit(n)` | Row cap. |
-| `ToSQL()` | Return `(sql, params)`; `("", nil)` if validation failed. |
+| `GroupBy(cols...)` | Grouping columns; identifiers are validated. |
+| `OrderBy(col, direction)` | `ASC`/`DESC` allowlist; identifiers are validated. |
+| `Limit(n)` / `Offset(n)` | Row cap and offset; negative values are rejected. |
+| `ToSQL()` | Historical Postgres-compatible `(sql, params)`; `("", nil)` if validation failed. |
+| `ToSQLDialect(d)` | Dialect-aware SQL with safe identifier quoting. |
+| `ToSQLDialectErr(d)` | Dialect-aware SQL plus validation/quoting error. |
 | `Err()` | First validation error recorded while building, if any. |
 
-> `Where` stores the operator and value; `ToSQL()` is the canonical place to
-> inspect the exact emitted SQL. The exact placeholder dialect is fixed by the
-> builder — treat `ToSQL()` output as the contract, and check `Err()` first.
+> `Where` stores the operator and value; check `Err()` first. `ToSQL()` keeps
+> the historical unquoted, `$n` form for compatibility. Use
+> `ToSQLDialect`/`ToSQLDialectErr` for actual execution.
+
+### Dialects
+
+```go
+q := orm.Table("orders").Select("id", "total").
+    Where("status", "ILIKE", "comp%").
+    OrderBy("total", "DESC").Limit(20).Offset(40)
+
+sql, args, err := q.ToSQLDialectErr(orm.SQLite)
+```
+
+| Dialect | Placeholder | Identifier quote | `ILIKE` | `RETURNING` |
+|---|---|---|---|---|
+| `orm.Postgres` | `$1, $2, ...` | `"name"` | preserved | supported |
+| `orm.SQLite` | `?` | `"name"` | translated to `LIKE` | supported |
+| `orm.MySQL` / `orm.MariaDB` | `?` | `` `name` `` | translated to `LIKE` | conservatively rejected |
+
+`ParseDialect` rejects unknown names rather than silently defaulting. Identifier
+validation still runs before quoting. `ILIKE` → `LIKE` translation depends on
+the database collation; it is not a guarantee of case-insensitive matching on
+binary/case-sensitive collations.
+
+### Real driver execution
+
+```go
+driver, err := orm.OpenSQLDriver("sqlite", "app.db", "sqlite")
+// or: orm.OpenSQLDriver("pgx", dsn, "postgres")
+if err != nil { return err }
+defer driver.Close()
+
+rows, err := driver.Query(orm.Table("orders").Where("status", "=", "paid"))
+```
+
+`SQLDriver` rebinds `$n` placeholders for SQLite/MySQL/MariaDB while keeping
+Postgres `$n`. It validates and quotes through the selected dialect. Raw SQL
+passed to `QueryRaw`/`Exec` is rebound; the rebinder is literal/comment-aware and
+duplicates arguments for repeated placeholders. `Transaction` still hands the
+callback a raw `*sql.Tx`, so SQL executed directly inside it is not rebound by
+the driver.
 
 ---
 

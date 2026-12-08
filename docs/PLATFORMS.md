@@ -26,14 +26,16 @@ The richest adapter — it drives a live Onuron host and generates a bundle.
 
 ```go
 a := onuron.New()
-_ = a.Init()
+_ = a.Init() // grants nothing
 _ = a.CreateWindow("My App", 1080, 1920)
 
-if a.CheckCapability("storage.read") {
-    _ = a.SendNotification("Alap", "running")
+// Deny-by-default: grant only what a trusted host/provider approved.
+if err := a.GrantCapabilities("notifications", "sensors"); err != nil {
+    return err
 }
+_ = a.SendNotification("Alap", "running")
 
-sensors, _ := a.ReadSensorData(1)
+sensors, err := a.ReadSensorData(1) // *PermissionError if not granted
 _ = a.DispatchTouchEvent(120, 340)
 frame, _ := a.RenderCurrentFrame()
 _ = a.RunApp("build/my-app.nilax")
@@ -41,6 +43,14 @@ _ = a.RunApp("build/my-app.nilax")
 _ = a.GenerateProject("out/onuron", bytecode)
 a.Shutdown()
 ```
+
+`Init()` never grants ambient authority. Configure a `CapabilityProvider`
+(backed by the nilrt permission broker, user consent, or a verified manifest)
+with `SetCapabilityProvider`, or call `GrantCapabilities` from trusted host code.
+`ParseManifestPermissions` only parses; `ApplyManifestPermissions` requires an
+explicit provider and fails closed. `RevokeCapability` records a local deny
+override that wins over a permissive provider. A real nilrt broker is still
+required for production.
 
 ### Onuron subpackages
 
@@ -99,11 +109,13 @@ Emits a web host bundle (`index.html`, `js/runtime.js`, `style.css`,
 alap build web   # → build/web/
 ```
 
-The bytecode is written as `main.nabc`. It is **NABC bytecode, not
-WebAssembly** — no Wasm compilation exists yet, so no `.wasm` file is
-produced or claimed; a browser runtime would need a NABC interpreter to
-execute it. The server-side runtime logic lives in `web/*` (see
-[`WEB.md`](./WEB.md)).
+The bytecode is written as `main.nabc`. This build path emits **Alap NABC
+bytecode, not WebAssembly**; a browser runtime would need a NABC interpreter to
+execute it. Separately, `compiler/canonical.BuildWasm`/`BuildWasmBundle` can
+emit canonical NilLang WebAssembly (`app.wasm`, WAT, `nil_runtime.js`,
+`index.html`) and was executed in headless Chrome during development. That is an
+opt-in canonical path, not what `alap build web` produces today. The server-side
+runtime logic lives in `web/*` (see [`WEB.md`](./WEB.md)).
 
 ---
 
@@ -121,11 +133,11 @@ versioned ABI.
 
 | Adapter | Maturity |
 |---------|----------|
-| Onuron | Functional prototype (host simulation) |
-| Android | Project generator + JNI bridge (buildable, not store-ready) |
-| iOS | Project generator (not device-tested) |
-| Linux | Project generator (not packaged for release) |
-| Web | Functional (routing/middleware/SSR) |
+| Onuron | Functional prototype (host simulation); deny-by-default capabilities; signed legacy bundle |
+| Android | Project generator + JNI bridge; static symbol/ABI validation; not device-tested |
+| iOS | Project generator; static consistency checks; not Xcode/device-tested |
+| Linux | Project generator; shell syntax + NABC runner checks; `appimagetool` test is environment-gated |
+| Web | Functional (routing/middleware/SSR/sessions); NABC host bundle, canonical Wasm is opt-in |
 
 Hardware backends are represented but **not production-ready**. See the
 ecosystem maturity map in `onuron_project/docs/ECOSYSTEM_MATURITY.md`.

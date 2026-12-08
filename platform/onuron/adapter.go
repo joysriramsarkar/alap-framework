@@ -31,6 +31,8 @@ type Adapter struct {
 	initialized   bool
 	activeVM      *vm.VM
 	capabilities  map[string]bool
+	revoked       map[string]bool
+	provider      CapabilityProvider
 	AppName       string
 	Version       string
 	PackageID     string
@@ -77,6 +79,9 @@ func New() *Adapter {
 		Renderer:      nilui.NewRenderer("AlapApp", 1080, 1920),
 		HAL:           nilhal.NewHAL(),
 		capabilities:  make(map[string]bool),
+		revoked:       make(map[string]bool),
+		// No provider and no grants: every capability is denied until a
+		// trusted host or broker explicitly approves it.
 	}
 }
 
@@ -89,17 +94,24 @@ func (a *Adapter) Init() error {
 		return nil
 	}
 
+	if a.BusClient == nil {
+		return fmt.Errorf("failed connecting to nilbus: bus client is nil")
+	}
+	if a.capabilities == nil {
+		a.capabilities = make(map[string]bool)
+	}
+	if a.revoked == nil {
+		a.revoked = make(map[string]bool)
+	}
+
 	// 1. Connect to NilBus IPC
 	if err := a.BusClient.Connect(); err != nil {
 		return fmt.Errorf("failed connecting to nilbus: %w", err)
 	}
 
-	// 2. Grant default runtime capabilities
-	a.capabilities["storage.read"] = true
-	a.capabilities["notifications"] = true
-	a.capabilities["sensors"] = true
-	a.capabilities["network"] = true
-
+	// 2. Do not grant capabilities here. Connecting to NilBus does not imply
+	// permission to use notifications, sensors, storage, or networking. Grants
+	// must come from trusted host code, a signed manifest, or the provider.
 	a.initialized = true
 	return nil
 }
@@ -132,34 +144,41 @@ func (a *Adapter) CreateWindow(title string, width, height int) error {
 	return nil
 }
 
-// CheckCapability verifies if the app has been granted a specific permission.
-func (a *Adapter) CheckCapability(capName string) bool {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	return a.capabilities[capName]
-}
-
 // SendNotification dispatches a system notification via NilBus.
 func (a *Adapter) SendNotification(title, body string) error {
-	if !a.CheckCapability("notifications") {
-		return fmt.Errorf("permission denied: notifications")
+	if err := a.RequireCapability("notifications"); err != nil {
+		return err
+	}
+
+	a.mu.RLock()
+	busClient := a.BusClient
+	a.mu.RUnlock()
+	if busClient == nil {
+		return fmt.Errorf("nilbus client is nil")
 	}
 
 	payload := fmt.Appendf(nil, `{"title":%q,"body":%q}`, title, body)
-	_, err := a.BusClient.Call("org.onuron.NotificationService", "Notify", payload)
+	_, err := busClient.Call("org.onuron.NotificationService", "Notify", payload)
 	if err != nil {
 		// Fallback to legacy service identifier if needed
-		_, err = a.BusClient.Call("org.nilos.NotificationService", "Notify", payload)
+		_, err = busClient.Call("org.nilos.NotificationService", "Notify", payload)
 	}
 	return err
 }
 
 // ReadSensorData reads hardware telemetry via NilHAL.
 func (a *Adapter) ReadSensorData(sensorID int) ([]float64, error) {
-	if !a.CheckCapability("sensors") {
-		return nil, fmt.Errorf("permission denied: sensors")
+	if err := a.RequireCapability("sensors"); err != nil {
+		return nil, err
 	}
-	return a.HAL.ReadSensor(nilhal.SensorKind(sensorID))
+
+	a.mu.RLock()
+	hal := a.HAL
+	a.mu.RUnlock()
+	if hal == nil {
+		return nil, fmt.Errorf("nilhal service is nil")
+	}
+	return hal.ReadSensor(nilhal.SensorKind(sensorID))
 }
 
 // DispatchTouchEvent routes Wayland touch events to the active UI engine.

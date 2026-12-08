@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"regexp"
 	"runtime/debug"
@@ -399,13 +398,24 @@ func (rl *RateLimiter) RetryAfter(key string) time.Duration {
 	return retry
 }
 
+// RateLimit limits requests per minute by client IP. Forwarding headers are
+// ignored because no proxies are trusted by default; use
+// RateLimitWithTrustedProxies when running behind a reverse proxy.
 func RateLimit(requestsPerMin int) router.Middleware {
 	return RateLimitWithWindow(requestsPerMin, time.Minute, nil)
 }
+
+// RateLimitWithWindow limits requests over a custom window. When keyFunc is nil
+// the direct peer address is used and forwarding headers are ignored. Use
+// RateLimitWithTrustedProxies to honor X-Forwarded-For/X-Real-IP.
 func RateLimitWithWindow(requests int, window time.Duration, keyFunc func(ctx *router.Context) string) router.Middleware {
 	limiter := NewRateLimiter(requests, window)
 	return RateLimitWithLimiter(limiter, keyFunc)
 }
+
+// RateLimitWithLimiter applies an existing limiter. When keyFunc is nil the
+// direct peer address is used. The limiter is shared by all requests handled by
+// the returned middleware and is safe for concurrent use.
 func RateLimitWithLimiter(limiter *RateLimiter, keyFunc func(ctx *router.Context) string) router.Middleware {
 	if limiter == nil {
 		limiter = NewRateLimiter(0, time.Minute)
@@ -432,22 +442,10 @@ func RateLimitWithLimiter(limiter *RateLimiter, keyFunc func(ctx *router.Context
 	}
 }
 
+// clientIP returns the direct peer address without trusting any forwarding
+// headers. Use ClientIP/ClientIPFromTrustedProxies when proxies are trusted.
 func clientIP(ctx *router.Context) string {
-	if forwarded := ctx.Header("X-Forwarded-For"); forwarded != "" {
-		if first := strings.TrimSpace(strings.Split(forwarded, ",")[0]); first != "" {
-			return first
-		}
-	}
-	if realIP := ctx.Header("X-Real-IP"); realIP != "" {
-		return realIP
-	}
-	if host, _, err := net.SplitHostPort(ctx.RemoteAddr); err == nil {
-		return host
-	}
-	if ctx.RemoteAddr != "" {
-		return ctx.RemoteAddr
-	}
-	return "127.0.0.1"
+	return ClientIPFromTrustedProxies(ctx, nil)
 }
 
 // CSRF implements double-submit-cookie protection. Safe requests receive a

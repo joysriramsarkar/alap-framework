@@ -20,6 +20,11 @@ func TestOnuronAdapterLifecycle(t *testing.T) {
 	}
 	defer adapter.Shutdown()
 
+	// Capabilities are denied by default; explicitly grant the two used below.
+	if err := adapter.GrantCapabilities("notifications", "sensors"); err != nil {
+		t.Fatalf("GrantCapabilities failed: %v", err)
+	}
+
 	if !adapter.CheckCapability("notifications") {
 		t.Errorf("expected notifications capability to be granted")
 	}

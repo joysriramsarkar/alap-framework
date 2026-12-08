@@ -324,7 +324,7 @@ func (r *Router) AddRoute(method, pattern string, handler HandlerFunc, middlewar
 	defer r.mu.Unlock()
 
 	method = strings.ToUpper(method)
-	cleanPattern := "/" + strings.Trim(pattern, "/")
+	cleanPattern := normalizePath(pattern)
 	parts := split(cleanPattern)
 
 	combined := make([]Middleware, 0, len(r.middlewares)+len(middlewares))
@@ -424,8 +424,7 @@ func (r *Router) Match(method, path string) (*Route, map[string]string, bool) {
 	defer r.mu.RUnlock()
 
 	method = strings.ToUpper(method)
-	cleanPath := "/" + strings.Trim(path, "/")
-	parts := split(cleanPath)
+	parts := split(path)
 	params := make(map[string]string)
 
 	node := matchRoute(r.root, parts, 0, params, method)
@@ -477,6 +476,13 @@ func handlerKey(node *radixNode, method string) (string, bool) {
 	return "", false
 }
 
+// matchRoute tries branches in a fixed, deterministic priority order: static
+// segments, parameter segments (in registration order), then wildcard segments.
+//
+// Parameters are written into params as candidate branches are explored. A
+// failed branch must fully undo its writes: simply deleting a name can erase a
+// same-named parameter captured by an ancestor, which would make a later
+// successful sibling observe incomplete params. Save/restore avoids that leak.
 func matchRoute(node *radixNode, parts []string, index int, params map[string]string, method string) *radixNode {
 	if index == len(parts) {
 		if _, ok := handlerKey(node, method); ok {
@@ -497,11 +503,16 @@ func matchRoute(node *radixNode, parts []string, index int, params map[string]st
 
 	for _, child := range node.children {
 		if child.isParam && matchesConstraint(part, child.constraint) {
+			previous, hadPrevious := params[child.paramName]
 			params[child.paramName] = part
 			if res := matchRoute(child, parts, index+1, params, method); res != nil {
 				return res
 			}
-			delete(params, child.paramName)
+			if hadPrevious {
+				params[child.paramName] = previous
+			} else {
+				delete(params, child.paramName)
+			}
 		}
 	}
 
@@ -511,11 +522,16 @@ func matchRoute(node *radixNode, parts []string, index int, params map[string]st
 			if name == "" {
 				name = "filepath"
 			}
+			previous, hadPrevious := params[name]
 			params[name] = strings.Join(parts[index:], "/")
 			if _, ok := handlerKey(child, method); ok {
 				return child
 			}
-			delete(params, name)
+			if hadPrevious {
+				params[name] = previous
+			} else {
+				delete(params, name)
+			}
 		}
 	}
 
@@ -669,12 +685,41 @@ func (r *Router) Routes() []RouteInfo {
 	return res
 }
 
-func split(path string) []string {
+// normalizePath produces the canonical form used for both registration and
+// matching:
+//
+//   - a leading slash is always present;
+//   - a trailing slash is ignored;
+//   - empty segments from duplicate slashes are collapsed.
+//
+// It intentionally does not percent-decode or resolve "." / ".." segments.
+// net/http supplies a decoded URL.Path, and routing treats a literal ".." as an
+// ordinary segment; path traversal policy belongs to the static-file layer,
+// not to route matching.
+func normalizePath(path string) string {
 	trimmed := strings.Trim(path, "/")
 	if trimmed == "" {
+		return "/"
+	}
+	segments := strings.Split(trimmed, "/")
+	normalized := make([]string, 0, len(segments))
+	for _, segment := range segments {
+		if segment != "" {
+			normalized = append(normalized, segment)
+		}
+	}
+	if len(normalized) == 0 {
+		return "/"
+	}
+	return "/" + strings.Join(normalized, "/")
+}
+
+func split(path string) []string {
+	normalized := normalizePath(path)
+	if normalized == "/" {
 		return []string{}
 	}
-	return strings.Split(trimmed, "/")
+	return strings.Split(normalized[1:], "/")
 }
 
 type RouteGroup struct {

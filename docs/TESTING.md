@@ -8,7 +8,15 @@ go vet ./...            # static analysis (must be clean)
 go test ./...           # unit + integration tests
 go test -race ./...     # race detector (needs a C toolchain)
 go test -cover ./...    # coverage summary
+go test -fuzz=FuzzMatchNeverPanics ./web/router   # run one fuzz target
 ```
+
+CI is hermetic; live services are separate workflows:
+
+- `.github/workflows/postgres.yml` runs the PostgreSQL ORM integration test
+  against a real PostgreSQL 16 service (`TEST_POSTGRES_DSN`).
+- `.github/workflows/platform-linux.yml` runs generated-project, shell-syntax
+  and NABC-runner checks; `appimagetool` packaging is environment-gated.
 
 CI (`.github/workflows/ci.yml`) runs, on Linux/macOS/Windows:
 
@@ -26,11 +34,11 @@ CI (`.github/workflows/ci.yml`) runs, on Linux/macOS/Windows:
 
 | Area | Test files |
 |------|-----------|
-| Compiler | `compiler/{lexer,parser,types,codegen,formatter,lsp}/*_test.go` |
+| Compiler | `compiler/{lexer,parser,types,codegen,formatter,lsp,canonical}/*_test.go` |
 | Runtime | `runtime/{vm,actor,gc,scheduler}/*_test.go` |
-| UI | `ui/{engine,layout,render,state,theme,widgets}/*_test.go` |
-| Web | `web/{router,middleware,server,ssr,sse,websocket}/*_test.go` |
-| Data | `data/{orm,migration}/*_test.go` |
+| UI | `ui/{engine,layout,render,state,theme,widgets,a11y}/*_test.go` |
+| Web | `web/{router,middleware,session,server,ssr,sse,websocket,forms}/*_test.go` |
+| Data | `data/{orm,migration,db}/*_test.go` |
 | Platforms | `platform/{android,ios,linux,onuron,web}/*_test.go` |
 | Package manager | `pkg/manager/manager_test.go` |
 | End-to-end | `tests/integration_test.go`, `tests/migration_inventory_test.go`, `examples/pos/*_test.go` |
@@ -49,6 +57,7 @@ Every package below is exercised by at least one test.
 | `compiler/codegen` | ✅ |
 | `compiler/formatter` | ✅ |
 | `compiler/lsp` | ✅ |
+| `compiler/canonical` | ✅ |
 | `runtime/vm` | ✅ |
 | `runtime/actor` | ✅ |
 | `runtime/gc` | ✅ |
@@ -56,16 +65,20 @@ Every package below is exercised by at least one test.
 | `ui/engine` | ✅ |
 | `ui/layout` | ✅ |
 | `ui/render` | ✅ |
+| `ui/a11y` | ✅ |
 | `ui/state` | ✅ |
 | `ui/theme` | ✅ |
 | `ui/widgets` | ✅ |
 | `web/router` | ✅ |
 | `web/middleware` | ✅ |
+| `web/session` | ✅ |
+| `web/forms` | ✅ |
 | `web/server` | ✅ |
 | `web/ssr` | ✅ |
 | `web/sse` | ✅ |
 | `web/websocket` | ✅ |
 | `data/orm` | ✅ |
+| `data/db` | ✅ |
 | `data/migration` | ✅ |
 | `stdlib/json` | ✅ |
 | `stdlib/math` | ✅ |

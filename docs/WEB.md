@@ -119,6 +119,12 @@ r.Use(middleware.CORS(middleware.CORSConfig{
 r.Use(middleware.RateLimit(100))                         // per key per minute
 r.Use(middleware.RateLimitWithWindow(20, time.Minute, keyFunc))
 r.Use(middleware.RateLimitWithLimiter(limiter, keyFunc))
+r.Use(middleware.RateLimitWithTrustedProxies(100, []string{"10.0.0.0/8", "2001:db8::/32"}))
+r.Use(middleware.RateLimitWithConfig(middleware.RateLimitConfig{
+    Requests:       100,
+    Window:         time.Minute,
+    TrustedProxies: []string{"10.0.0.0/8"},
+}))
 r.Use(middleware.BasicAuth("user", "password"))
 r.Use(middleware.BearerAuth(validateToken))
 r.Use(middleware.CSRF("csrf_token", "X-CSRF-Token"))
@@ -133,10 +139,49 @@ checks. `*` is appropriate only when credentials are disabled. **CSRF** uses
 double-submit tokens; production deployments should additionally verify trusted
 origins. **Rate limiting** uses a mutex-protected sliding window per key, emits
 `Retry-After`, supports reset/cleanup, rejects non-positive limits and does not
-block on slow clients. The default key uses `X-Forwarded-For`, `X-Real-IP`, or
-remote address; expose trusted-proxy filtering in `keyFunc` when processing
-untrusted traffic. `X-Forwarded-For` is not authenticated by this middleware.
+block on slow clients. By default the key is the direct peer address; forwarded
+headers are ignored unless the peer is covered by an explicit trusted-proxy
+configuration. Use `NewTrustedProxies([]string{...})` to validate CIDRs at
+startup, then `RateLimitWithConfig`, `RateLimitWithTrustedProxies`, or
+`RateLimitWithWindowAndTrustedProxies`. `ClientIP` walks `X-Forwarded-For` from
+right to left, skips trusted proxies, and falls back to the peer for malformed
+chains. `X-Forwarded-For` is never authentication.
 **Basic/Bearer** uses constant-time comparison for credentials where applicable.
+
+## Sessions
+
+`web/session` is a concurrency-safe, in-memory server-side session store. It is
+intentionally not shared between processes and does not survive restart.
+
+```go
+store := session.NewStore(session.Config{
+    CookieName:  "sid",
+    Secure:      true,
+    SameSite:    http.SameSiteStrictMode,
+    TTL:         24 * time.Hour,
+    IdleTimeout: 30 * time.Minute,
+    MaxSessions: 10000,
+})
+
+id, err := store.Create()
+http.SetCookie(w, store.Cookie(id))
+
+snapshot, ok := store.Get(id)
+if ok { _ = store.Set(id, "user", "joy") }
+
+newID, err := store.Rotate(id)   // fixation-safe rotation
+_ = newID
+store.Delete(id)
+store.Cleanup()                  // call periodically; no background goroutine
+```
+
+Sessions use 256-bit random IDs from `crypto/rand`, absolute TTL and sliding
+idle timeout, LRU eviction at `MaxSessions`, and fixation-safe rotation that
+preserves data. `Get` returns a snapshot; mutating its map does not mutate the
+store. Nested reference values (maps/pointers/slices) are still shared. Cookie
+defaults are `HttpOnly`, `Path=/`, and `SameSite=Lax`; set `Secure` in
+production. There is no distributed store, background cleanup, or built-in
+authentication/authorization policy.
 
 Security headers include `nosniff`, frame denial, referrer policy, CSP, HSTS,
 permissions policy, cross-origin policies, and `X-Content-Type-Options`. They
@@ -304,9 +349,11 @@ Canonical NilLang alignment:
 ## Scope and verification
 
 `go test ./...`, `go test -race ./...`, and `go vet ./...` cover router,
-middleware, server, SSE, SSR, keyed UI, TLS, multipart, WebSocket protocol and
-SQLite transactions in this repository. Real Android/iOS/Linux/Onuron SDK/device
-builds, live PostgreSQL, production load/soak, browser rendering and Wasm are
-separate gates. Not every conceivable framework extension is implemented;
-platform-specific and canonical compiler migration limitations are documented
-rather than presented as completed.
+middleware, sessions, server, SSE, SSR, keyed UI, TLS, multipart, WebSocket
+protocol/stress and SQLite transactions in this repository. Router fuzz targets
+(`FuzzMatchNeverPanics`, `FuzzDispatchNeverPanics`) and WebSocket manager/read
+stress tests are included. Real Android/iOS/Linux/Onuron SDK/device builds, live
+PostgreSQL, production load/soak, browser rendering and Wasm are separate gates.
+Not every conceivable framework extension is implemented; platform-specific and
+canonical compiler migration limitations are documented rather than presented as
+completed.
