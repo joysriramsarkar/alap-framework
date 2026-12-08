@@ -7,6 +7,20 @@ import (
 	"testing"
 )
 
+func TestAndroidProjectGeneratorStaticToolchainConsistency(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "android_validate_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+	if err := New().GenerateProject(tempDir, []byte("NABC")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateProject(tempDir); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAndroidProjectGenerator(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "android_test_*")
 	if err != nil {

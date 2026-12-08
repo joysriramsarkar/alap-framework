@@ -1,0 +1,101 @@
+{
+  "id": "root",
+  "type": "Row",
+  "props": {
+    "alignItems": "center",
+    "spacing": 8,
+    "wrap": true
+  },
+  "children": [
+    {
+      "id": "a",
+      "type": "Button",
+      "props": {
+        "height": 24,
+        "width": 50
+      },
+      "children": [
+        {
+          "id": "label",
+          "type": "Text",
+          "props": {},
+          "children": [],
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 50,
+            "height": 24
+          }
+        }
+      ],
+      "bounds": {
+        "x": 0,
+        "y": 0,
+        "width": 50,
+        "height": 24
+      }
+    },
+    {
+      "id": "b",
+      "type": "Button",
+      "props": {
+        "height": 24,
+        "width": 70
+      },
+      "children": [
+        {
+          "id": "label",
+          "type": "Text",
+          "props": {},
+          "children": [],
+          "bounds": {
+            "x": 0,
+            "y": 32,
+            "width": 70,
+            "height": 24
+          }
+        }
+      ],
+      "bounds": {
+        "x": 0,
+        "y": 32,
+        "width": 70,
+        "height": 24
+      }
+    },
+    {
+      "id": "c",
+      "type": "Button",
+      "props": {
+        "height": 24,
+        "width": 40
+      },
+      "children": [
+        {
+          "id": "label",
+          "type": "Text",
+          "props": {},
+          "children": [],
+          "bounds": {
+            "x": 78,
+            "y": 32,
+            "width": 40,
+            "height": 24
+          }
+        }
+      ],
+      "bounds": {
+        "x": 78,
+        "y": 32,
+        "width": 40,
+        "height": 24
+      }
+    }
+  ],
+  "bounds": {
+    "x": 0,
+    "y": 0,
+    "width": 120,
+    "height": 100
+  }
+}

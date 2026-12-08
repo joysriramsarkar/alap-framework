@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	alapcanonical "github.com/joysriramsarkar/alap-framework/compiler/canonical"
 	"github.com/joysriramsarkar/alap-framework/compiler/codegen"
 	"github.com/joysriramsarkar/alap-framework/compiler/lexer"
 	"github.com/joysriramsarkar/alap-framework/compiler/parser"
@@ -21,15 +22,24 @@ import (
 	"github.com/joysriramsarkar/alap-framework/runtime/vm"
 )
 
+var canonicalCapabilities []string
+
 var (
 	inFile    = flag.String("in", "", "Input .nil source file")
 	outFile   = flag.String("out", "", "Output .nabc bytecode file")
 	runFlag   = flag.Bool("run", false, "Compile and run immediately")
 	checkFlag = flag.Bool("check", false, "Type-check only")
 	dumpFlag  = flag.Bool("dump", false, "Print AST and bytecode disassembly")
+	nabcFlag  = flag.Bool("nabc", false, "Run serialized NABC bytecode instead of compiling NilLang source")
+
+	// canonicalFlag selects canonical NilLang frontend + VM explicitly. There
+	// is no silent fallback to the legacy Alap compiler for canonical-only
+	// source. UI/component and other Alap extensions remain on legacy Alap.
+	canonicalFlag = flag.Bool("canonical", false, "Use canonical NilLang frontend and VM (feature-tagged; no Alap extensions)")
 )
 
 func main() {
+	flag.Func("capability", "Grant canonical NilLang capability; repeat as needed", func(value string) error { canonicalCapabilities = append(canonicalCapabilities, value); return nil })
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, `alapc — NilLang Compiler (Alap Framework)
 
@@ -63,10 +73,38 @@ Examples:
 		os.Exit(1)
 	}
 
+	if *nabcFlag {
+		if !*runFlag {
+			fmt.Fprintln(os.Stderr, "alapc: -nabc requires -run")
+			os.Exit(1)
+		}
+		serialized, err := os.ReadFile(*inFile)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "alapc: cannot read %q: %v\n", *inFile, err)
+			os.Exit(1)
+		}
+		module, err := codegen.Deserialize(serialized)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "alapc: cannot deserialize %q: %v\n", *inFile, err)
+			os.Exit(1)
+		}
+		runner := vm.New(module)
+		if err := runner.Run(); err != nil {
+			fmt.Fprintf(os.Stderr, "alapc: runtime error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	src, err := os.ReadFile(*inFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "alapc: cannot read %q: %v\n", *inFile, err)
 		os.Exit(1)
+	}
+
+	if *canonicalFlag || os.Getenv("ALAP_CANONICAL_FRONTEND") == "1" {
+		runCanonical(*inFile, string(src))
+		return
 	}
 
 	result := compile(*inFile, string(src))
@@ -106,6 +144,44 @@ Examples:
 		os.Exit(1)
 	}
 	fmt.Printf("✓ compiled %s → %s (%d bytes)\n", *inFile, out, len(bytes))
+}
+
+func runCanonical(filename, src string) {
+	options := alapcanonical.Options{Filename: filename, SourceDir: filepath.Dir(filename), Capabilities: canonicalCapabilities}
+	if *checkFlag {
+		result := alapcanonical.Check(src, options)
+		if !result.OK {
+			printCanonicalDiagnostics(result)
+			os.Exit(1)
+		}
+		fmt.Printf("✓ %s canonical NilLang type-checks OK\n", filename)
+		return
+	}
+	if *dumpFlag {
+		fmt.Fprintln(os.Stderr, "alapc: -canonical does not expose legacy NABC disassembly; use canonical NilLang tooling")
+		os.Exit(1)
+	}
+	if *runFlag || *outFile == "" {
+		if err := alapcanonical.Run(src, options); err != nil {
+			fmt.Fprintf(os.Stderr, "alapc: canonical runtime error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	fmt.Fprintln(os.Stderr, "alapc: -canonical currently supports -check and -run; canonical bytecode output is not silently emitted in NABC format")
+	os.Exit(1)
+}
+
+func printCanonicalDiagnostics(result alapcanonical.Result) {
+	for _, diagnostic := range result.Diagnostics {
+		fmt.Fprintln(os.Stderr, diagnostic)
+	}
+	for _, parseError := range result.ParseErrors {
+		fmt.Fprintln(os.Stderr, "parse:", parseError)
+	}
+	if len(result.Diagnostics) == 0 && len(result.ParseErrors) == 0 {
+		fmt.Fprintln(os.Stderr, result.ErrSummary())
+	}
 }
 
 // compile runs the full pipeline: lex → parse → typecheck → codegen.

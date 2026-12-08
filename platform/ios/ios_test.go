@@ -7,6 +7,20 @@ import (
 	"testing"
 )
 
+func TestIOSProjectGeneratorStaticConsistency(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "ios_validate_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+	if err := New().GenerateProject(tempDir, []byte("NABC")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateProject(tempDir); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestIOSProjectGenerator(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "ios_test_*")
 	if err != nil {

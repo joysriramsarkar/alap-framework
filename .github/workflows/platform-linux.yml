@@ -1,0 +1,33 @@
+name: Platform Linux readiness
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+    branches: [ master, main ]
+  workflow_dispatch:
+
+jobs:
+  generated-linux-packaging-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout canonical NilLang dependency
+        uses: actions/checkout@v4
+        with:
+          repository: joysriramsarkar/nilLang
+          path: nilLang-dep
+      - name: Setup canonical NilLang sibling
+        shell: bash
+        run: |
+          mkdir -p ../nilLang
+          cp -R nilLang-dep/* ../nilLang/
+          rm -rf nilLang-dep
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.0'
+          cache: true
+      - name: Generated project, shell syntax, NABC runner and packaging checks
+        run: go test ./platform/linux ./cmd/nilc -count=1 -v
+      - name: Real AppImage packaging when appimagetool is installed
+        run: go test ./platform/linux -run '^TestAppImageRealPackagingWhenToolchainAvailable$' -count=1 -v

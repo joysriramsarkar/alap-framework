@@ -52,6 +52,7 @@ const (
 	AlignCenter
 	AlignFlexEnd
 	AlignStretch
+	AlignBaseline
 )
 
 // ComputeLayout calculates bounds (X, Y, Width, Height) for the widget tree.
@@ -91,9 +92,11 @@ func LayoutNode(node *engine.WidgetNode, available engine.Rect) {
 
 	switch node.Type {
 	case "Column":
-		layoutFlex(node, paddedAvailable, FlexDirectionColumn)
+		layoutFlex(node, paddedAvailable, nodeFlexDirection(node, FlexDirectionColumn))
 	case "Row":
-		layoutFlex(node, paddedAvailable, FlexDirectionRow)
+		layoutFlex(node, paddedAvailable, nodeFlexDirection(node, FlexDirectionRow))
+	case "Flex":
+		layoutFlex(node, paddedAvailable, nodeFlexDirection(node, FlexDirectionRow))
 	default:
 		layoutLeafOrContainer(node, paddedAvailable)
 	}
@@ -118,9 +121,17 @@ func layoutFlex(node *engine.WidgetNode, available engine.Rect, dir FlexDirectio
 	align := parseAlignItems(node.Props["alignItems"])
 	spacing := node.GetFloatProp("spacing", 0)
 
-	children := node.Children
+	children := append([]*engine.WidgetNode(nil), node.Children...)
+	if dir == FlexDirectionRowReverse || dir == FlexDirectionColumnReverse {
+		reverseWidgetChildren(children)
+	}
 	numChildren := len(children)
 	if numChildren == 0 {
+		return
+	}
+
+	if flexWrapEnabled(node) {
+		layoutFlexWrappedContent(node, contentRect, dir)
 		return
 	}
 
@@ -137,9 +148,31 @@ func layoutFlex(node *engine.WidgetNode, available engine.Rect, dir FlexDirectio
 
 		if grow > 0 {
 			totalGrow += grow
+			mWidth := measureChildWidth(child, contentRect.Width)
+			mHeight := measureChildHeight(child, contentRect.Height)
+			if flexRow(dir) {
+				mHeight = layoutClamp(mHeight, childMinCross(child, dir), childMaxCross(child, dir))
+			} else {
+				mWidth = layoutClamp(mWidth, childMinCross(child, dir), childMaxCross(child, dir))
+			}
+			measuredSizes[i] = engine.Rect{Width: mWidth, Height: mHeight}
 		} else {
 			mWidth := measureChildWidth(child, contentRect.Width)
 			mHeight := measureChildHeight(child, contentRect.Height)
+			if flexRow(dir) {
+				mWidth = layoutClamp(mWidth, childMinMain(child, dir), childMaxMain(child, dir))
+				mHeight = layoutClamp(mHeight, childMinCross(child, dir), childMaxCross(child, dir))
+			} else {
+				mHeight = layoutClamp(mHeight, childMinMain(child, dir), childMaxMain(child, dir))
+				mWidth = layoutClamp(mWidth, childMinCross(child, dir), childMaxCross(child, dir))
+			}
+			if basis := layoutFloat(child, -1, "flexBasis", "flex-basis"); basis >= 0 {
+				if flexRow(dir) {
+					mWidth = layoutClamp(basis, childMinMain(child, dir), childMaxMain(child, dir))
+				} else {
+					mHeight = layoutClamp(basis, childMinMain(child, dir), childMaxMain(child, dir))
+				}
+			}
 			measuredSizes[i] = engine.Rect{Width: mWidth, Height: mHeight}
 			if dir == FlexDirectionColumn {
 				fixedMainAxis += mHeight
@@ -152,6 +185,25 @@ func layoutFlex(node *engine.WidgetNode, available engine.Rect, dir FlexDirectio
 	totalSpacing := spacing * float64(numChildren-1)
 	if totalSpacing < 0 {
 		totalSpacing = 0
+	}
+
+	// Flex-shrink reduces natural sizes before justify/free-space distribution.
+	if totalGrow == 0 {
+		availableMainAxis := contentRect.Height
+		if flexRow(dir) {
+			availableMainAxis = contentRect.Width
+		}
+		if overflow := fixedMainAxis + totalSpacing - availableMainAxis; overflow > 0 {
+			shrinkMainAxis(children, measuredSizes, overflow, dir)
+			fixedMainAxis = 0
+			for _, size := range measuredSizes {
+				if flexRow(dir) {
+					fixedMainAxis += size.Width
+				} else {
+					fixedMainAxis += size.Height
+				}
+			}
+		}
 	}
 
 	// Step 2: Distribute remaining main axis space among flex-grow items
@@ -173,20 +225,24 @@ func layoutFlex(node *engine.WidgetNode, available engine.Rect, dir FlexDirectio
 		if grow > 0 && totalGrow > 0 {
 			allocated := (grow / totalGrow) * remainingMainAxis
 			if dir == FlexDirectionColumn {
-				measuredSizes[i] = engine.Rect{
-					Width:  measureChildWidth(child, contentRect.Width),
-					Height: allocated,
-				}
+				measuredSizes[i] = engine.Rect{Width: measuredSizes[i].Width, Height: layoutClamp(allocated, childMinMain(child, dir), childMaxMain(child, dir))}
 			} else {
-				measuredSizes[i] = engine.Rect{
-					Width:  allocated,
-					Height: measureChildHeight(child, contentRect.Height),
-				}
+				measuredSizes[i] = engine.Rect{Width: layoutClamp(allocated, childMinMain(child, dir), childMaxMain(child, dir)), Height: measuredSizes[i].Height}
 			}
 		}
 	}
 
 	// Step 3: Arrange children according to justifyContent & alignItems
+	maxBaseline := 0.0
+	if dir != FlexDirectionColumn {
+		for i, child := range children {
+			if itemAlign(child, align) == AlignBaseline {
+				if value := baselineOf(child, measuredSizes[i].Height); value > maxBaseline {
+					maxBaseline = value
+				}
+			}
+		}
+	}
 	var curX = contentRect.X
 	var curY = contentRect.Y
 
@@ -220,6 +276,16 @@ func layoutFlex(node *engine.WidgetNode, available engine.Rect, dir FlexDirectio
 					curX += aroundGap / 2
 				}
 			}
+		case JustifySpaceEvenly:
+			if numChildren > 0 {
+				evenGap := remainingMainAxis / float64(numChildren+1)
+				gap = spacing + evenGap
+				if dir == FlexDirectionColumn {
+					curY += evenGap
+				} else {
+					curX += evenGap
+				}
+			}
 		}
 	}
 
@@ -229,23 +295,26 @@ func layoutFlex(node *engine.WidgetNode, available engine.Rect, dir FlexDirectio
 		var itemY = curY
 
 		// Cross axis alignment
+		alignment := itemAlign(child, align)
 		if dir == FlexDirectionColumn {
-			switch align {
+			switch alignment {
 			case AlignCenter:
 				itemX = contentRect.X + (contentRect.Width-cRect.Width)/2
 			case AlignFlexEnd:
 				itemX = contentRect.X + (contentRect.Width - cRect.Width)
 			case AlignStretch:
-				cRect.Width = contentRect.Width
+				cRect.Width = layoutClamp(contentRect.Width, childMinCross(child, dir), childMaxCross(child, dir))
 			}
 		} else {
-			switch align {
+			switch alignment {
 			case AlignCenter:
 				itemY = contentRect.Y + (contentRect.Height-cRect.Height)/2
 			case AlignFlexEnd:
 				itemY = contentRect.Y + (contentRect.Height - cRect.Height)
+			case AlignBaseline:
+				itemY += maxBaseline - baselineOf(child, cRect.Height)
 			case AlignStretch:
-				cRect.Height = contentRect.Height
+				cRect.Height = layoutClamp(contentRect.Height, childMinCross(child, dir), childMaxCross(child, dir))
 			}
 		}
 
@@ -380,6 +449,8 @@ func parseAlignItems(v interface{}) AlignItems {
 			return AlignFlexEnd
 		case "stretch":
 			return AlignStretch
+		case "baseline":
+			return AlignBaseline
 		}
 	}
 	return AlignFlexStart

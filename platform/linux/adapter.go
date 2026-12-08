@@ -57,6 +57,11 @@ export LD_LIBRARY_PATH="${HERE}/usr/lib:${LD_LIBRARY_PATH}"
 exec "${HERE}/usr/bin/alap_app" "$@"
 `
 
+	appLauncher := `#!/bin/sh
+DIR="$(dirname "$(readlink -f "${0}")")"
+exec alapc -nabc -in "$DIR/main.nabc" -run "$@"
+`
+
 	// 3. Flatpak Manifest (org.alap.app.json)
 	flatpakManifest := fmt.Sprintf(`{
     "app-id": "%s",
@@ -88,13 +93,14 @@ exec "${HERE}/usr/bin/alap_app" "$@"
 	runSh := `#!/bin/bash
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 echo "Starting Alap Application on Linux ($XDG_SESSION_TYPE)..."
-exec nilc -in "$DIR/main.nabc" -run "$@"
+exec alapc -nabc -in "$DIR/main.nabc" -run "$@"
 `
 
 	fileMap := map[string]string{
 		filepath.Join(linuxDir, "run.sh"):                               runSh,
 		filepath.Join(linuxDir, fmt.Sprintf("%s.json", a.AppID)):        flatpakManifest,
 		filepath.Join(appDir, "AppRun"):                                 appRun,
+		filepath.Join(usrBin, "alap_app"):                               appLauncher,
 		filepath.Join(appDir, fmt.Sprintf("%s.desktop", a.AppID)):       desktopFile,
 		filepath.Join(usrShareApps, fmt.Sprintf("%s.desktop", a.AppID)): desktopFile,
 	}

@@ -1,0 +1,49 @@
+name: PostgreSQL integration
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+    branches: [ master, main ]
+  workflow_dispatch:
+
+jobs:
+  postgres:
+    name: Real PostgreSQL ORM transactions
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: alap
+          POSTGRES_PASSWORD: alap
+          POSTGRES_DB: alap
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U alap -d alap"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout canonical NilLang dependency
+        uses: actions/checkout@v4
+        with:
+          repository: joysriramsarkar/nilLang
+          path: nilLang-dep
+      - name: Setup canonical NilLang sibling
+        shell: bash
+        run: |
+          mkdir -p ../nilLang
+          cp -R nilLang-dep/* ../nilLang/
+          rm -rf nilLang-dep
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.0'
+          cache: true
+      - name: Run live PostgreSQL integration
+        env:
+          TEST_POSTGRES_DSN: postgres://alap:alap@localhost:5432/alap?sslmode=disable
+        run: go test ./data/orm -run '^TestSQLDriverPostgresIntegration$' -count=1 -v

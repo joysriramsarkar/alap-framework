@@ -1,10 +1,11 @@
 # Alap Framework — Data Layer
 
-Alap provides three data facilities:
+Alap provides four data facilities:
 
 | Package | Purpose |
 |---------|---------|
-| `data/orm` | Prototype SQL query builder; in-memory prototype transaction boundary (no real DB driver). |
+| `data/orm` | Prototype SQL query builder; in-memory prototype transaction boundary (no real DB driver in this package). |
+| `data/db` | Canonical NilLang real `database/sql` pools: pure-Go SQLite + pgx/PostgreSQL, real transactions, retry. |
 | `data/migration` | Versioned, ordered schema migrations. |
 | `stdlib/database` | A lightweight in-process JSON-backed database. |
 
@@ -66,6 +67,41 @@ the `Tx` committed, or rolled back if the callback returns an error. This is
 an **in-memory prototype only**: there is no database connection behind it,
 so it provides no real atomicity, isolation, or rollback of actual work. Do
 not rely on it for transactional guarantees.
+
+---
+
+## Real SQLite / PostgreSQL (`data/db`)
+
+Canonical NilLang `RealDBPool` is re-exported as `db.Pool`; `RealTx` as
+`db.Tx`. `db.OpenSQLite` uses canonical NilLang pure-Go SQLite; `db.OpenPostgres`
+uses canonical pgx/stdlib. PostgreSQL DSN example:
+`postgres://user:pass@host:5432/dbname?sslmode=disable`.
+
+```go
+pool, err := db.OpenSQLite("app.db")   // or db.OpenPostgres(dsn); ":memory:" for SQLite testing
+if err != nil { return err }
+defer db.Close(pool)
+
+if _, err := pool.Exec(`CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)`); err != nil { return err }
+if err := db.Transaction(pool, func(tx *db.Tx) error {
+    _, err := tx.Exec(`INSERT INTO users (name) VALUES ($1)`, "NilLang")
+    return err
+}); err != nil { return err }
+
+var name string
+if err := pool.QueryRow(`SELECT name FROM users WHERE id = $1`, 1).Scan(&name); err != nil { return err }
+```
+
+`Ping`, `Close`, `Transaction`, `TransactionWithRetry`, `DriverType`,
+`Query`, `QueryRow`, `Exec`, `BeginTx`, `RealGet`, `RealInsert`, `RealUpdate`
+(where provided by canonical NilLang), and pool configuration on SQLite are
+available through the embedded canonical API. Real atomicity, isolation,
+connection pooling, parameter binding, rollback on error/panic are supplied by
+`database/sql` + the driver. SQLite test coverage includes insertion,
+transaction commit, transaction rollback; PostgreSQL requires a live server and
+credentials for integration testing. `data/orm` query construction remains
+independent; check driver-specific SQL (`ILIKE`, placeholders, `RETURNING`)
+before sharing generated queries across drivers.
 
 ---
 
@@ -149,6 +185,8 @@ resp, _ := net.Fetch("GET", url, map[string]string{"Accept": "application/json"}
 
 ## Status
 
-The data layer is functional and tested at the builder/migration/DB level. It is
-**not** a production database: it does not manage network drivers, pooling
-against a real server, or schema introspection. See [`ROADMAP.md`](./ROADMAP.md).
+The prototype `data/orm` + `data/migration` + embedded database layers are
+tested at builder/migration/DB level. Separate `data/db` uses real canonical
+NilLang SQLite/PostgreSQL pools and transactions; PostgreSQL live verification,
+cross-driver `data/orm` adapters, full schema introspection, and production
+capacity validation are still pending. See [`ROADMAP.md`](./ROADMAP.md).

@@ -2,10 +2,56 @@ package linux
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestLinuxProjectGeneratorStaticConsistency(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "linux_validate_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+	if err := New().GenerateProject(tempDir, []byte("NABC")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateProject(tempDir); err != nil {
+		t.Fatal(err)
+	}
+	if shell, err := exec.LookPath("sh"); err == nil {
+		for _, name := range []string{filepath.Join(tempDir, "linux", "run.sh"), filepath.Join(tempDir, "linux", "AppDir", "AppRun"), filepath.Join(tempDir, "linux", "AppDir", "usr", "bin", "alap_app")} {
+			if output, err := exec.Command(shell, "-n", name).CombinedOutput(); err != nil {
+				t.Fatalf("shell syntax %s: %v %s", name, err, output)
+			}
+		}
+	}
+}
+
+func TestAppImageRealPackagingWhenToolchainAvailable(t *testing.T) {
+	appImageTool, err := exec.LookPath("appimagetool")
+	if err != nil {
+		t.Skip("appimagetool not installed")
+	}
+	tempDir, err := os.MkdirTemp("", "linux_appimage_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+	if err := New().GenerateProject(tempDir, []byte("NABC")); err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(tempDir, "AlapApp.AppImage")
+	command := exec.Command(appImageTool, filepath.Join(tempDir, "linux", "AppDir"), output)
+	command.Env = append(os.Environ(), "APPIMAGE_EXTRACT_AND_RUN=1")
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("appimagetool: %v\n%s", err, output)
+	}
+	if info, err := os.Stat(output); err != nil || info.Size() == 0 {
+		t.Fatalf("missing output %s err=%v", output, err)
+	}
+}
 
 func TestLinuxProjectGenerator(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "linux_test_*")

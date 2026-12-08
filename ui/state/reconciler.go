@@ -16,15 +16,20 @@ const (
 	MutationRemoveNode
 	MutationUpdateProps
 	MutationUpdateText
+	MutationMoveNode
 )
 
 // Mutation represents a granular UI patch operation.
 type Mutation struct {
-	Kind     MutationKind           `json:"kind"`
-	NodeID   string                 `json:"nodeId"`
-	ParentID string                 `json:"parentId,omitempty"`
-	Props    map[string]interface{} `json:"props,omitempty"`
-	Text     string                 `json:"text,omitempty"`
+	Kind         MutationKind           `json:"kind"`
+	NodeID       string                 `json:"nodeId"`
+	NodeType     string                 `json:"nodeType,omitempty"`
+	ParentID     string                 `json:"parentId,omitempty"`
+	Key          string                 `json:"key,omitempty"`
+	Index        int                    `json:"index,omitempty"`
+	Props        map[string]interface{} `json:"props,omitempty"`
+	Text         string                 `json:"text,omitempty"`
+	RemovedProps []string               `json:"removedProps,omitempty"`
 }
 
 // Reconciler tracks tree state, performs VDOM diffing, and triggers re-renders.
@@ -56,11 +61,7 @@ func (r *Reconciler) DiffAndPatch(newTree *engine.WidgetNode) []Mutation {
 	var mutations []Mutation
 	if r.currentTree == nil {
 		if newTree != nil {
-			mutations = append(mutations, Mutation{
-				Kind:   MutationAddNode,
-				NodeID: newTree.ID,
-				Props:  newTree.Props,
-			})
+			addSubtree("", newTree, 0, &mutations)
 		}
 		r.currentTree = newTree
 		if r.renderTarget != nil && len(mutations) > 0 {
@@ -79,7 +80,7 @@ func (r *Reconciler) DiffAndPatch(newTree *engine.WidgetNode) []Mutation {
 	return mutations
 }
 
-func diffNodes(parentID string, oldNode, newNode *engine.WidgetNode, mutations *[]Mutation) {
+func diffNodesLegacy(parentID string, oldNode, newNode *engine.WidgetNode, mutations *[]Mutation) {
 	if oldNode == nil && newNode == nil {
 		return
 	}
