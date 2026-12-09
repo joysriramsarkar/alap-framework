@@ -27,7 +27,7 @@ fn reset(c: Counter) -> Void {
 }
 
 fn displayCounter(c: Counter) -> Void {
-    print("[" + c.name + "] value = " + c.value.toString() + " (step=" + c.step.toString() + ")")
+    println("[" + c.name + "] value = " + str(c.value) + " (step=" + str(c.step) + ")")
 }
 
 fn factorial(n: Int) -> Int {
@@ -55,52 +55,52 @@ fn sumRange(start: Int, to: Int) -> Int {
 }
 
 fn main() -> Void {
-    print("=== NilLang Counter Demo ===")
-    print("")
+    println("=== NilLang Counter Demo ===")
+    println("")
 
     // Basic counter
     let c1 = createCounter("Counter-1", 1)
     let c2 = createCounter("Counter-5", 5)
 
-    print("--- Incrementing ---")
+    println("--- Incrementing ---")
     increment(c1); displayCounter(c1)
     increment(c1); displayCounter(c1)
     increment(c1); displayCounter(c1)
 
-    print("")
-    print("--- Step-5 Counter ---")
+    println("")
+    println("--- Step-5 Counter ---")
     increment(c2); displayCounter(c2)
     increment(c2); displayCounter(c2)
     increment(c2); displayCounter(c2)
 
-    print("")
-    print("--- Decrement ---")
+    println("")
+    println("--- Decrement ---")
     decrement(c1); displayCounter(c1)
 
-    print("")
-    print("--- Reset ---")
+    println("")
+    println("--- Reset ---")
     reset(c1); displayCounter(c1)
 
-    print("")
-    print("--- Factorial ---")
+    println("")
+    println("--- Factorial ---")
     let i: Int = 1
     while i <= 10 {
-        print(i.toString() + "! = " + factorial(i).toString())
+        println(str(i) + "! = " + str(factorial(i)))
         i = i + 1
     }
 
-    print("")
-    print("--- Fibonacci ---")
+    println("")
+    println("--- Fibonacci ---")
     let j: Int = 0
     while j <= 10 {
-        print("fib(" + j.toString() + ") = " + fibonacci(j).toString())
+        println("fib(" + str(j) + ") = " + str(fibonacci(j)))
         j = j + 1
     }
 
-    print("")
-    print("--- Sum 1..100 = " + sumRange(1, 100).toString())
+    println("")
+    println("--- Sum 1..100 = " + str(sumRange(1, 100)))
 
-    print("")
-    print("=== Done ===")
+    println("")
+    println("=== Done ===")
 }
 

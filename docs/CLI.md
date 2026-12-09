@@ -193,6 +193,8 @@ alap pm trust show --trust-root TRUST.JSON
 alap pm trust verify --trust-root TRUST.JSON [--signer ID ...] [--trust-store FILE]
 alap pm trust rotate --trust-root TRUST.JSON --old-key-id ID --old-key-file FILE
                 --new-key-id ID --new-key-file FILE --out OUT.JSON [--overlap-days N]
+alap pm trust fetch --url URL --expect-fingerprint SHA256HEX --out TRUST.JSON
+                [--trust-store FILE] [--signer ID ...]
 alap pm trust export-store --trust-root TRUST.JSON --out TRUST-STORE.JSON
 ```
 
@@ -217,10 +219,13 @@ alap pm trust export-store --trust-root TRUST.JSON --out TRUST-STORE.JSON
 
 #### Local trust roots
 
-`alap pm trust` manages local trust-root files; no command fetches a trust root
-from the network. The document is deterministic JSON whose `formatVersion`,
-`generatedAt`, and sorted `keys` array are signed as canonical bytes. Detached
-signatures reuse NilPM's existing Ed25519 `keyID:base64(signature)` wire format.
+`alap pm trust` manages local trust-root files. Distribution is still
+out-of-band: `fetch` only accepts a document whose exact SHA-256 fingerprint the
+caller supplies (and optionally verifies signatures against a pinned store); it
+never promotes a downloaded root automatically. The document is deterministic
+JSON whose `formatVersion`, `generatedAt`, and sorted `keys` array are signed as
+canonical bytes. Detached signatures reuse NilPM's existing Ed25519
+`keyID:base64(signature)` wire format.
 
 - `trust init` writes a root containing one key and its self-signature. The
   private key file is base64 raw Ed25519 (64 bytes) and is never echoed.
@@ -235,6 +240,10 @@ signatures reuse NilPM's existing Ed25519 `keyID:base64(signature)` wire format.
   valid for `--overlap-days` (default 30), and signs the rotated document with
   both old and new keys. Consumers can verify with only the old pinned key
   during the overlap, then switch to the new key.
+- `trust fetch` downloads a root over HTTP(S), requires the exact SHA-256 of the
+  downloaded bytes to match `--expect-fingerprint`, parses/validates it, and
+  optionally verifies signatures against a pinned `--trust-store`. Without a
+  store, the fingerprint is the only authenticity anchor; the command says so.
 - `trust export-store` emits the existing `TrustStore` JSON shape
   (`{"keys":{"id":"base64PublicKey"}}`) using only currently usable,
   non-revoked keys. `resolve --trust-store` accepts this file.
@@ -262,7 +271,8 @@ nilpmd -root ./registry \
 ```
 
 Routes: `/.well-known/nilpm.json`, `/index.json`, `/index.json.sig`,
-`/artifacts/<name>/<version>.tar.gz`, and optional authenticated
+`/artifacts/<name>/<version>.tar.gz`, an optional `/trust-root.json`
+(operator-provided file in the registry root), and optional authenticated
 `POST /api/v1/publish`. It binds to loopback by default, warns when the index is
 unsigned, when `-base-url` is missing, when publish auth is disabled, or when
 plain HTTP is used on a non-loopback address. Artifacts are stored opaquely and

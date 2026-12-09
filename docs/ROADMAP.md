@@ -114,8 +114,9 @@ legacy pipeline by default.
         `stdout` grant is an explicit `DeniedError`.
   - [x] Explicit legacy naming and rollback: `alapc -legacy` /
         `ALAP_LEGACY_FRONTEND=1` (warning, no default switch), plus a dual-run
-        conformance harness over the core examples. The harness found real
-        divergences (`.length`, `.toString`, `tags: []`) instead of hiding them.
+        conformance harness. The four core examples now produce byte-for-byte
+        identical stdout on legacy and canonical; UI/social examples remain
+        legacy-only by design.
   - [x] Strict Alap NABC v1 version check in `Deserialize`; canonical v2 bytes
         are rejected rather than executed under the wrong layout.
   - [x] Main CLI opt-in: `alap run/check --canonical` with explicit
@@ -222,9 +223,10 @@ legacy pipeline by default.
         optional bearer-auth publish, safe names/paths, and client-integration
         tests. Loopback by default; unsigned/HTTP modes warn explicitly.
   - [x] Local trust-root tooling (`alap pm trust init/show/verify/rotate/
-        export-store`): deterministic signed key inventories, pinned-store
-        verification, overlap rotation signed by old and new keys, and
-        `TrustStore` export. Distribution remains out of band.
+        fetch/export-store`): deterministic signed key inventories,
+        pinned-fingerprint HTTP fetch, pinned-store verification, overlap
+        rotation signed by old and new keys, and `TrustStore` export.
+        Distribution remains out of band.
   - [ ] A hosted public registry, automatic trust-root distribution, and
         lifecycle hooks. Lifecycle hooks are deliberately not executed; NilPM
         never runs package code.

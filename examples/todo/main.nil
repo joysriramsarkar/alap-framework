@@ -18,12 +18,13 @@ struct Todo {
 }
 
 fn createTodo(id: Int, title: string, priority: Int) -> Todo {
+    let emptyTags: Array<string> = []
     return Todo {
         id: id,
         title: title,
         status: "Pending",
         priority: priority,
-        tags: []
+        tags: emptyTags
     }
 }
 
@@ -46,13 +47,13 @@ fn displayTodo(todo: Todo) -> Void {
     if todo.status == "Cancelled" {
         statusIcon = "❌"
     }
-    print(statusIcon + " [" + todo.id.toString() + "] " + todo.title + " (priority=" + todo.priority.toString() + ")")
+    println(statusIcon + " [" + str(todo.id) + "] " + todo.title + " (priority=" + str(todo.priority) + ")")
 }
 
 fn countByStatus(todos: Array<Todo>, status: string) -> Int {
     let count: Int = 0
     let i: Int = 0
-    while i < todos.length {
+    while i < len(todos) {
         if todos[i].status == status {
             count = count + 1
         }
@@ -64,9 +65,9 @@ fn countByStatus(todos: Array<Todo>, status: string) -> Int {
 fn filterByPriority(todos: Array<Todo>, minPriority: Int) -> Array<Todo> {
     let result: Array<Todo> = []
     let i: Int = 0
-    while i < todos.length {
+    while i < len(todos) {
         if todos[i].priority >= minPriority {
-            result.push(todos[i])
+            result = push(result, todos[i])
         }
         i = i + 1
     }
@@ -74,22 +75,22 @@ fn filterByPriority(todos: Array<Todo>, minPriority: Int) -> Array<Todo> {
 }
 
 fn printStats(todos: Array<Todo>) -> Void {
-    let total: Int = todos.length
+    let total: Int = len(todos)
     let done: Int = countByStatus(todos, "Done")
     let pending: Int = countByStatus(todos, "Pending")
     let inProgress: Int = countByStatus(todos, "InProgress")
 
-    print("")
-    print("=== Statistics ===")
-    print("Total:       " + total.toString())
-    print("Done:        " + done.toString())
-    print("In Progress: " + inProgress.toString())
-    print("Pending:     " + pending.toString())
+    println("")
+    println("=== Statistics ===")
+    println("Total:       " + str(total))
+    println("Done:        " + str(done))
+    println("In Progress: " + str(inProgress))
+    println("Pending:     " + str(pending))
 }
 
 fn main() -> Void {
-    print("=== NilLang Todo App ===")
-    print("")
+    println("=== NilLang Todo App ===")
+    println("")
 
     // Create todos
     let todos: Array<Todo> = [
@@ -113,25 +114,25 @@ fn main() -> Void {
     markInProgress(todos[4])
     markInProgress(todos[6])
 
-    print("--- All Todos ---")
+    println("--- All Todos ---")
     let i: Int = 0
-    while i < todos.length {
+    while i < len(todos) {
         displayTodo(todos[i])
         i = i + 1
     }
 
-    print("")
-    print("--- High Priority (>= 4) ---")
+    println("")
+    println("--- High Priority (>= 4) ---")
     let highPriority = filterByPriority(todos, 4)
     let j: Int = 0
-    while j < highPriority.length {
+    while j < len(highPriority) {
         displayTodo(highPriority[j])
         j = j + 1
     }
 
     printStats(todos)
 
-    print("")
-    print("=== Done ===")
+    println("")
+    println("=== Done ===")
 }
 

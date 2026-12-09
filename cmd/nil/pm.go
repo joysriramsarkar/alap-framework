@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -486,12 +488,18 @@ Commands:
          --new-key-id ID --new-key-file FILE --out OUT.JSON [--overlap-days N]
         Add a new key, keep the old key valid for an overlap, and sign the
         rotation with both keys.
+  fetch --url URL --expect-fingerprint SHA256HEX --out TRUST.JSON
+        [--trust-store FILE] [--signer ID ...]
+        Download a trust root over HTTP(S) and require the exact SHA-256
+        fingerprint supplied out of band. With --trust-store, also verify
+        signatures against pinned keys; without one, only the fingerprint and
+        structural validity are checked.
   export-store --trust-root TRUST.JSON --out TRUST-STORE.JSON
         Write the existing TrustStore JSON shape for currently usable keys.
 
-Trust roots are distributed out of band. NilPM never fetches one from a
-registry, and a pinned fingerprint or equivalent trusted channel is still
-required to establish that a root is authentic.
+Trust roots are distributed out of band. fetch requires a caller-supplied
+fingerprint or pinned trust store; NilPM never promotes a downloaded root
+automatically.
 `
 
 func runTrust(env pmEnv, args []string) error {
@@ -507,6 +515,8 @@ func runTrust(env pmEnv, args []string) error {
 		return runTrustVerify(env, args[1:])
 	case "rotate":
 		return runTrustRotate(env, args[1:])
+	case "fetch":
+		return runTrustFetch(env, args[1:])
 	case "export-store":
 		return runTrustExportStore(env, args[1:])
 	case "help", "-h", "--help":
@@ -588,6 +598,99 @@ func runTrustInit(env pmEnv, args []string) error {
 	}
 	_, _ = fmt.Fprintf(env.out(), "initialized trust root %s (key %s, valid until %s)\n",
 		*out, *keyID, until.Format(time.RFC3339))
+	return nil
+}
+
+func runTrustFetch(env pmEnv, args []string) error {
+	fs := newPMFlagSet("trust fetch")
+	urlValue := fs.String("url", "", "trust-root HTTP(S) URL")
+	out := fs.String("out", "", "trust-root JSON output path")
+	fingerprint := fs.String("expect-fingerprint", "", "expected SHA-256 of the downloaded bytes (hex)")
+	trustStorePath := fs.String("trust-store", "", "pinned trust-store JSON for signature verification")
+	var signers repeatedStringFlag
+	fs.Var(&signers, "signer", "required signer key ID (repeatable; requires --trust-store)")
+	if err := parsePMFlags(fs, args, "trust fetch"); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*urlValue) == "" {
+		return usageErrorf("trust fetch: --url is required")
+	}
+	if strings.TrimSpace(*out) == "" {
+		return usageErrorf("trust fetch: --out is required")
+	}
+	if strings.TrimSpace(*fingerprint) == "" {
+		return usageErrorf("trust fetch: --expect-fingerprint is required")
+	}
+	if err := manager.ValidateArtifactURL(*urlValue); err != nil {
+		return usageErrorf("trust fetch: invalid --url: %v", err)
+	}
+	want, err := hex.DecodeString(strings.TrimSpace(*fingerprint))
+	if err != nil || len(want) != sha256.Size {
+		return usageErrorf("trust fetch: --expect-fingerprint must be 64 hex characters (SHA-256)")
+	}
+	if len(signers) > 0 && strings.TrimSpace(*trustStorePath) == "" {
+		return usageErrorf("trust fetch: --signer requires --trust-store")
+	}
+
+	client := env.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, *urlValue, nil)
+	if err != nil {
+		return fmt.Errorf("trust fetch: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("trust fetch: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return fmt.Errorf("trust fetch: HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, manager.DefaultMaxTrustRootSize+1))
+	if err != nil {
+		return fmt.Errorf("trust fetch: read: %w", err)
+	}
+	if int64(len(data)) > manager.DefaultMaxTrustRootSize {
+		return fmt.Errorf("trust fetch: document exceeds %d bytes", manager.DefaultMaxTrustRootSize)
+	}
+
+	sum := sha256.Sum256(data)
+	if !bytes.Equal(sum[:], want) {
+		return fmt.Errorf("trust fetch: fingerprint mismatch: got %s, want %s",
+			hex.EncodeToString(sum[:]), hex.EncodeToString(want))
+	}
+	root, err := manager.LoadTrustRootBytes(data)
+	if err != nil {
+		return fmt.Errorf("trust fetch: %w", err)
+	}
+
+	now := env.now()
+	verifiedAgainst := "pinned document fingerprint only"
+	if strings.TrimSpace(*trustStorePath) != "" {
+		store, err := loadTrustStoreFile(*trustStorePath)
+		if err != nil {
+			return fmt.Errorf("trust fetch: trust store: %w", err)
+		}
+		required := []string(signers)
+		if len(required) == 0 {
+			required = root.UsableKeyIDs(now)
+		}
+		if err := manager.VerifyTrustRoot(root, required, store, now); err != nil {
+			return fmt.Errorf("trust fetch: %w", err)
+		}
+		verifiedAgainst = "pinned trust store"
+	}
+
+	if err := manager.WriteTrustRootFile(*out, root); err != nil {
+		return fmt.Errorf("trust fetch: %w", err)
+	}
+	_, _ = fmt.Fprintf(env.out(), "✓ fetched trust root %s (%d keys; %s; sha256=%s)\n",
+		*out, len(root.Keys), verifiedAgainst, hex.EncodeToString(sum[:]))
 	return nil
 }
 

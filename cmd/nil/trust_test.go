@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -436,5 +440,71 @@ func TestPMTrustFlagConflictsAndBadInput(t *testing.T) {
 		"--new-key-id", "old", "--new-key-file", otherPath,
 		"--out", filepath.Join(dir, "rotated-dup.json")); err == nil {
 		t.Fatal("rotation reusing a key ID must fail")
+	}
+}
+
+func TestPMTrustFetchRequiresPinnedFingerprintAndVerifies(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC)
+	publicKey, privateKey := trustKeyPair(t)
+	keyPath := filepath.Join(dir, "private.b64")
+	rootPath := filepath.Join(dir, "trust.json")
+	writeTrustPrivateKey(t, keyPath, privateKey)
+	if _, _, err := runPMTestAt(t, now, dir, "trust", "init",
+		"--key-id", "publisher", "--key-file", keyPath, "--out", rootPath); err != nil {
+		t.Fatalf("trust init: %v", err)
+	}
+	data, err := os.ReadFile(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	fingerprint := hex.EncodeToString(sum[:])
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(data)
+	}))
+	defer server.Close()
+
+	outPath := filepath.Join(dir, "fetched.json")
+	stdout, _, err := runPMTestAt(t, now, dir, "trust", "fetch",
+		"--url", server.URL, "--expect-fingerprint", fingerprint, "--out", outPath)
+	if err != nil {
+		t.Fatalf("trust fetch: %v (stdout=%s)", err, stdout)
+	}
+	root, err := manager.LoadTrustRootFile(outPath)
+	if err != nil {
+		t.Fatalf("fetched root: %v", err)
+	}
+	if len(root.Keys) != 1 || root.Keys[0].ID != "publisher" {
+		t.Fatalf("fetched keys = %#v", root.Keys)
+	}
+
+	wrongPath := filepath.Join(dir, "wrong.json")
+	if _, _, err := runPMTestAt(t, now, dir, "trust", "fetch",
+		"--url", server.URL, "--expect-fingerprint", strings.Repeat("00", 32), "--out", wrongPath); err == nil {
+		t.Fatal("expected fingerprint mismatch")
+	}
+	if _, _, err := runPMTestAt(t, now, dir, "trust", "fetch",
+		"--url", server.URL, "--out", wrongPath); err == nil {
+		t.Fatal("expected missing fingerprint rejection")
+	}
+
+	storePath := filepath.Join(dir, "store.json")
+	writeTrustStoreFile(t, storePath, map[string]ed25519.PublicKey{"publisher": publicKey})
+	if _, _, err := runPMTestAt(t, now, dir, "trust", "fetch",
+		"--url", server.URL, "--expect-fingerprint", fingerprint,
+		"--trust-store", storePath, "--signer", "publisher", "--out", outPath); err != nil {
+		t.Fatalf("pinned trust-store fetch: %v", err)
+	}
+	if _, _, err := runPMTestAt(t, now, dir, "trust", "fetch",
+		"--url", server.URL, "--expect-fingerprint", fingerprint,
+		"--trust-store", storePath, "--signer", "missing", "--out", outPath); !errors.Is(err, manager.ErrTrustRootSigner) {
+		t.Fatalf("missing signer error = %v, want ErrTrustRootSigner", err)
+	}
+	if _, _, err := runPMTestAt(t, now, dir, "trust", "fetch",
+		"--url", server.URL, "--expect-fingerprint", fingerprint,
+		"--signer", "publisher", "--out", outPath); err == nil {
+		t.Fatal("expected --signer without --trust-store rejection")
 	}
 }

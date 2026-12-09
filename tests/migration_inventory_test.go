@@ -51,11 +51,9 @@ func TestCanonicalMigrationInventory(t *testing.T) {
 		{"examples/calculator/main.nil", "core", true, "", ""},
 		// Row 2 (M4 done): canonical `fn` + `->` + commas + named literals.
 		{"examples/counter/main.nil", "core", true, "", ""},
-		// Row 2: `fn`/`->`/commas/named literals parse, but canonical Check
-		// rejects the empty `tags: []` literal as List<Any> where the struct
-		// field requires Array<String>. This row was previously marked
-		// accepted; the dual-run harness caught the stale expectation.
-		{"examples/todo/main.nil", "core", false, "E0101", ""},
+		// Row 2 (M4 done): `fn`/`->`/commas/named literals plus the typed
+		// empty-array local and `push(array, value)` spelling type-check.
+		{"examples/todo/main.nil", "core", true, "", ""},
 		// Row 3 (M4 done): logic migrated (`fn`/`->`/`Int`/`Void`/`Array`/commas/named
 		// literals); `component`/`build()` UI DSL stays Alap by design.
 		{"examples/social/main.nil", "ui", false, "E0004", "=== Alap Social Feed ==="},

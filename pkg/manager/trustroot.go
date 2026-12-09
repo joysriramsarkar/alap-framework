@@ -564,6 +564,32 @@ func TrustStoreFromRoot(root *TrustRoot, now time.Time) (*TrustStore, error) {
 	return store, nil
 }
 
+// LoadTrustRootBytes parses and structurally validates a trust-root document
+// from memory. It enforces the same 1 MiB limit and trailing-JSON rejection as
+// LoadTrustRootFile. It does not establish authenticity; the caller must verify
+// signatures against a pinned trust store or a separately pinned fingerprint.
+func LoadTrustRootBytes(data []byte) (*TrustRoot, error) {
+	if int64(len(data)) > DefaultMaxTrustRootSize {
+		return nil, fmt.Errorf("%w: document exceeds %d bytes", ErrTrustRootTooLarge, DefaultMaxTrustRootSize)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	var root TrustRoot
+	if err := decoder.Decode(&root); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidTrustRoot, err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return nil, fmt.Errorf("%w: trailing JSON value", ErrInvalidTrustRoot)
+		}
+		return nil, fmt.Errorf("%w: trailing data: %v", ErrInvalidTrustRoot, err)
+	}
+	if err := root.Validate(time.Time{}); err != nil {
+		return nil, err
+	}
+	return &root, nil
+}
+
 // LoadTrustRootFile reads and structurally validates a trust root. It never
 // fetches a trust root from the network. Use VerifyTrustRootFile when
 // cryptographic verification against a pinned trust store is required.
@@ -601,23 +627,7 @@ func LoadTrustRootFile(path string) (*TrustRoot, error) {
 		return nil, fmt.Errorf("%w: %s exceeds %d bytes",
 			ErrTrustRootTooLarge, path, DefaultMaxTrustRootSize)
 	}
-
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	var root TrustRoot
-	if err := decoder.Decode(&root); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidTrustRoot, err)
-	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return nil, fmt.Errorf("%w: trailing JSON value", ErrInvalidTrustRoot)
-		}
-		return nil, fmt.Errorf("%w: trailing data: %v", ErrInvalidTrustRoot, err)
-	}
-	if err := root.Validate(time.Time{}); err != nil {
-		return nil, err
-	}
-	return &root, nil
+	return LoadTrustRootBytes(data)
 }
 
 // WriteTrustRootFile writes root atomically to path. The file is validated

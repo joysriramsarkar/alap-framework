@@ -4,7 +4,7 @@
 // Canonical spelling (M4): `fn` + `->` + expression match arms.
 
 fn printZero(msg: string) -> Int {
-    print(msg)
+    println(msg)
     return 0
 }
 
@@ -84,58 +84,58 @@ fn min(a: Int, b: Int) -> Int {
 }
 
 fn main() -> Void {
-    print("=== NilLang Calculator ===")
-    print("")
+    println("=== NilLang Calculator ===")
+    println("")
 
     // Basic operations
-    print("--- Basic Arithmetic ---")
+    println("--- Basic Arithmetic ---")
     let ops: Array<string> = ["+", "-", "*", "/", "%"]
     let i: Int = 0
-    while i < ops.length {
+    while i < len(ops) {
         let op: string = ops[i]
         let result: Int = calc(17, 5, op)
-        print("17 " + op + " 5 = " + result.toString())
+        println("17 " + op + " 5 = " + str(result))
         i = i + 1
     }
 
-    print("")
-    print("--- Powers ---")
+    println("")
+    println("--- Powers ---")
     let j: Int = 0
     while j <= 10 {
-        print("2^" + j.toString() + " = " + power(2, j).toString())
+        println("2^" + str(j) + " = " + str(power(2, j)))
         j = j + 1
     }
 
-    print("")
-    print("--- Prime Numbers up to 50 ---")
+    println("")
+    println("--- Prime Numbers up to 50 ---")
     let primes: string = ""
     let k: Int = 2
     while k <= 50 {
         if isPrime(k) {
             if primes == "" {
-                primes = k.toString()
+                primes = str(k)
             } else {
-                primes = primes + ", " + k.toString()
+                primes = primes + ", " + str(k)
             }
         }
         k = k + 1
     }
-    print(primes)
+    println(primes)
 
-    print("")
-    print("--- GCD & LCM ---")
-    print("gcd(48, 18) = " + gcd(48, 18).toString())
-    print("lcm(4, 6)   = " + lcm(4, 6).toString())
-    print("gcd(100, 75) = " + gcd(100, 75).toString())
-    print("lcm(12, 18)  = " + lcm(12, 18).toString())
+    println("")
+    println("--- GCD & LCM ---")
+    println("gcd(48, 18) = " + str(gcd(48, 18)))
+    println("lcm(4, 6)   = " + str(lcm(4, 6)))
+    println("gcd(100, 75) = " + str(gcd(100, 75)))
+    println("lcm(12, 18)  = " + str(lcm(12, 18)))
 
-    print("")
-    print("--- Min/Max/Abs ---")
-    print("max(42, 17) = " + max(42, 17).toString())
-    print("min(42, 17) = " + min(42, 17).toString())
-    print("abs(-99)    = " + abs(-99).toString())
+    println("")
+    println("--- Min/Max/Abs ---")
+    println("max(42, 17) = " + str(max(42, 17)))
+    println("min(42, 17) = " + str(min(42, 17)))
+    println("abs(-99)    = " + str(abs(-99)))
 
-    print("")
-    print("=== Done ===")
+    println("")
+    println("=== Done ===")
 }
 

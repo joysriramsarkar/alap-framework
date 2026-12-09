@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/joysriramsarkar/alap-framework/compiler/codegen"
 	nilcrypto "github.com/joysriramsarkar/alap-framework/stdlib/crypto"
@@ -37,6 +38,38 @@ const (
 	ValNativeFunc
 	ValChannel
 )
+
+// String names a ValueKind for diagnostics. It deliberately mirrors the
+// spelling used by the canonical NilLang builtins (e.g. "string", "array").
+func (k ValueKind) String() string {
+	switch k {
+	case ValNil:
+		return "nil"
+	case ValBool:
+		return "bool"
+	case ValInt:
+		return "int"
+	case ValFloat:
+		return "float"
+	case ValString:
+		return "string"
+	case ValBytes:
+		return "bytes"
+	case ValArray:
+		return "array"
+	case ValMap:
+		return "map"
+	case ValObject:
+		return "object"
+	case ValFunc:
+		return "function"
+	case ValNativeFunc:
+		return "native function"
+	case ValChannel:
+		return "channel"
+	}
+	return "unknown"
+}
 
 // Value is a NilLang runtime value (tagged union).
 type Value struct {
@@ -336,6 +369,58 @@ func (vm *VM) registerBuiltins() {
 	vm.globals["__nil__"] = Nil
 	vm.globals["__true__"] = True
 	vm.globals["__false__"] = False
+
+	// Core conversion / inspection builtins. These mirror the canonical
+	// NilLang builtins of the same name so examples can use one spelling on
+	// both pipelines: `str(value)` returns Value.String(), and `println` is
+	// the newline-terminated form of the legacy `print` opcode.
+	vm.globals["str"] = NativeFuncVal(func(args []Value) (Value, error) {
+		if len(args) != 1 {
+			return Nil, fmt.Errorf("str() expects exactly 1 argument, got %d", len(args))
+		}
+		return StrVal(args[0].String()), nil
+	})
+	vm.globals["len"] = NativeFuncVal(func(args []Value) (Value, error) {
+		if len(args) != 1 {
+			return Nil, fmt.Errorf("len() expects exactly 1 argument, got %d", len(args))
+		}
+		switch args[0].Kind {
+		case ValString:
+			return IntVal(int64(utf8.RuneCountInString(args[0].StrVal))), nil
+		case ValArray:
+			return IntVal(int64(len(args[0].Slice))), nil
+		case ValMap, ValObject:
+			return IntVal(int64(len(args[0].MapVal))), nil
+		default:
+			return Nil, fmt.Errorf("len() is not supported for a value of type %s", args[0].Kind)
+		}
+	})
+	vm.globals["println"] = NativeFuncVal(func(args []Value) (Value, error) {
+		parts := make([]string, len(args))
+		for i, arg := range args {
+			parts[i] = arg.String()
+		}
+		line := strings.Join(parts, " ")
+		fmt.Fprintln(&vm.output, line)
+		fmt.Println(line)
+		return Nil, nil
+	})
+	// push mirrors canonical NilLang's copy-on-write array append: it returns
+	// a new array and leaves its argument untouched, so callers must assign
+	// the result. It lets the migrated examples avoid the legacy-only
+	// `array.push(value)` method spelling.
+	vm.globals["push"] = NativeFuncVal(func(args []Value) (Value, error) {
+		if len(args) != 2 {
+			return Nil, fmt.Errorf("push() expects exactly 2 arguments, got %d", len(args))
+		}
+		if args[0].Kind != ValArray {
+			return Nil, fmt.Errorf("first argument to push() must be an array, got %s", args[0].Kind)
+		}
+		out := make([]Value, len(args[0].Slice)+1)
+		copy(out, args[0].Slice)
+		out[len(args[0].Slice)] = args[1]
+		return ArrayVal(out), nil
+	})
 
 	// Time
 	vm.globals["time_now"] = NativeFuncVal(func(args []Value) (Value, error) {

@@ -510,8 +510,9 @@ current behavior.
 - [x] The current boundary is pinned: canonical `Run` rejects legacy UI source
       and does not execute the Alap VM.
 - [x] A dual-run harness compares legacy and canonical output for the core
-      examples and records real divergences (`.length`, `.toString`,
-      `tags: []`) instead of hiding them.
+      examples. After migrating the examples to canonical `str`/`len`/`println`
+      and fixing typed empty arrays, all four core examples produce identical
+      stdout; UI/social remain legacy-only by design.
 
 ### Package / `.nilax` format
 

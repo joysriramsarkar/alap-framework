@@ -50,7 +50,7 @@ source.nil ──lexer──▶ tokens ──parser──▶ AST ──type-chec
 | **Maturity** | Early-alpha / experimental. Interfaces may change. |
 | **Canonical language** | **`nilLang` (Go)** — this repo's compiler is *not* canonical. |
 | **Relationship** | See [`RELATIONSHIP.md`](./RELATIONSHIP.md) and [`docs/ROADMAP.md`](./docs/ROADMAP.md). |
-| **Known gaps** | Its **own** legacy compiler/VM remains the default; canonical NilLang is opt-in (`alapc -canonical`, `-legacy` names the rollback path). The UI source bridge is slice 1 only, and a dual-run harness records remaining core divergences. Full stdlib/`Result` parity, real platform runtimes, GPU rendering, hosted registry/trust-root rotation and production validation remain incomplete. The legacy type checker is enforced: `alap check`, `alap run`, builds, and `alapc` abort on type errors. |
+| **Known gaps** | Its **own** legacy compiler/VM remains the default; canonical NilLang is opt-in (`alapc -canonical`, `-legacy` names the rollback path). The four core examples now produce identical stdout on both pipelines; UI/social source still needs the bridge, and full stdlib/`Result` parity, real platform runtimes, GPU rendering, hosted registry/automatic trust distribution and production validation remain incomplete. The legacy type checker is enforced: `alap check`, `alap run`, builds, and `alapc` abort on type errors. |
 
 Planned direction: converge on the canonical nilLang compiler/runtime step by
 step while keeping Alap's unique value (UI engine, platform adapters, web

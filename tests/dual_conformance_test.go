@@ -48,32 +48,15 @@ func TestCoreExamplesDualRunConformance(t *testing.T) {
 	}{
 		{
 			file: "examples/hello/main.nil",
-			knownDivergence: "canonical `print` emits no trailing newline while legacy Alap `print` " +
-				"emits one; the concatenated text is identical",
-			canonicalRunFails: false,
 		},
 		{
 			file: "examples/calculator/main.nil",
-			knownDivergence: "canonical Check accepts the example, but canonical Run fails when the " +
-				"program reads `.length` on an array; legacy Alap supports that property",
-			canonicalRunFails:      true,
-			canonicalErrorContains: "property access .length not supported on type ARRAY",
 		},
 		{
 			file: "examples/counter/main.nil",
-			knownDivergence: "canonical Check accepts the example, but canonical Run fails when the " +
-				"program calls `.toString()` on an integer; legacy Alap supports that method",
-			canonicalRunFails:      true,
-			canonicalErrorContains: "property access .toString not supported on type INTEGER",
 		},
 		{
 			file: "examples/todo/main.nil",
-			knownDivergence: "canonical Check already rejects `tags: []` as List<Any> for an " +
-				"Array<string> field; legacy Alap infers the empty list. The migration " +
-				"inventory row is corrected to wantOK=false",
-			canonicalRunFails:      true,
-			canonicalCheckFails:    true,
-			canonicalErrorContains: `field "tags" of Todo expects Array<String>, got List<Any>`,
 		},
 	}
 
@@ -157,6 +140,25 @@ func TestCoreExamplesDualRunConformance(t *testing.T) {
 					legacyOutput, canonicalOutput)
 			}
 		})
+	}
+}
+
+// TestCanonicalPrintAndPrintlnConvention pins the spelling the core examples
+// now use: canonical `print` does not append a newline, `println` does. The
+// examples standardise on `println` so their output can be compared byte for
+// byte with the legacy VM, whose `print` opcode is newline-terminated.
+func TestCanonicalPrintAndPrintlnConvention(t *testing.T) {
+	source := "print(\"a\")\nprint(\"b\")\nprintln(\"c\")\nprintln()\nprint(\"d\")\n"
+	out, err := alapcanonical.RunCapturingStdout(
+		source,
+		alapcanonical.Options{Filename: "print_convention.nil", Capabilities: []string{"stdout"}},
+	)
+	if err != nil {
+		t.Fatalf("canonical Run failed: %v", err)
+	}
+	const want = "abc\n\nd"
+	if out != want {
+		t.Fatalf("canonical print/println output = %q, want %q", out, want)
 	}
 }
 

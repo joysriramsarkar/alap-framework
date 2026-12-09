@@ -197,6 +197,22 @@ func (c *Checker) registerBuiltins() {
 	}}
 	c.global.define("print", printFn, true)
 
+	// Canonical-compatible core builtins. The VM implements these natively
+	// (runtime/vm); the checker needs the signatures so migrated examples
+	// type-check on the legacy pipeline too.
+	c.global.define("println", &Type{Kind: KindFunc, Name: "println", Func: &FuncType{
+		Params: []*Type{Any}, Return: Void,
+	}}, true)
+	c.global.define("str", &Type{Kind: KindFunc, Name: "str", Func: &FuncType{
+		Params: []*Type{Any}, Return: String,
+	}}, true)
+	c.global.define("len", &Type{Kind: KindFunc, Name: "len", Func: &FuncType{
+		Params: []*Type{Any}, Return: I64,
+	}}, true)
+	c.global.define("push", &Type{Kind: KindFunc, Name: "push", Func: &FuncType{
+		Params: []*Type{Any, Any}, Return: Any,
+	}}, true)
+
 	logFn := &Type{Kind: KindFunc, Name: "log", Func: &FuncType{
 		Params: []*Type{Any}, Return: Void,
 	}}

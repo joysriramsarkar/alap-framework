@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -27,6 +28,10 @@ const (
 	// SignatureRoute serves the detached index signature, or 404 when the
 	// registry is unsigned.
 	SignatureRoute = "/index.json.sig"
+
+	// TrustRootRoute serves an operator-provided trust-root document from
+	// <Root>/trust-root.json. It is optional and never generated automatically.
+	TrustRootRoute = "/trust-root.json"
 
 	// PublishRoute accepts authenticated artifact publishes.
 	PublishRoute = "/api/v1/publish"
@@ -110,6 +115,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		s.handleIndex(w, req)
 	case SignatureRoute:
 		s.handleSignature(w, req)
+	case TrustRootRoute:
+		s.handleTrustRoot(w, req)
 	case PublishRoute:
 		s.handlePublish(w, req)
 	default:
@@ -188,6 +195,33 @@ func (s *Server) handleSignature(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	setSignedHeader(w, true)
 	writeBody(w, req, http.StatusOK, "text/plain; charset=utf-8", []byte(signature))
+}
+
+func (s *Server) handleTrustRoot(w http.ResponseWriter, req *http.Request) {
+	if !allowMethods(w, req, http.MethodGet, http.MethodHead) {
+		return
+	}
+	path := filepath.Join(s.repo.Root(), "trust-root.json")
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		writeJSONError(w, http.StatusNotFound, "trust root is not published")
+		return
+	case err != nil:
+		writeJSONError(w, http.StatusInternalServerError, "could not read trust root")
+		return
+	case !info.Mode().IsRegular():
+		writeJSONError(w, http.StatusNotFound, "trust root is not published")
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "could not read trust root")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-NilPM-Trust-Root", "true")
+	writeBody(w, req, http.StatusOK, "application/json", data)
 }
 
 func (s *Server) handleArtifact(w http.ResponseWriter, req *http.Request) {

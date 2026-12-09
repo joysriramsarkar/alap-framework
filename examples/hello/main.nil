@@ -7,14 +7,14 @@ fn greet(name: string) -> string {
 }
 
 fn main() -> Void {
-    print("=== NilLang Hello World ===")
+    println("=== NilLang Hello World ===")
 
     let msg: string = greet("Onuron")
-    print(msg)
+    println(msg)
 
     let msg2: string = greet("World")
-    print(msg2)
+    println(msg2)
 
-    print("Alap Framework is running!")
+    println("Alap Framework is running!")
 }
 
