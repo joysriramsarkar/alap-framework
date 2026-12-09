@@ -2,9 +2,9 @@
 //
 // The tests drive real, headless Vulkan API paths through small C programs:
 // one uses vkCmdClearAttachments for a minimal API/readback proof, and one uses
-// a shader graphics pipeline to render Alap's display-list rectangles
-// offscreen. They intentionally do not use a window, swapchain, text pipeline,
-// or any platform UI toolkit.
+// programmable shader pipelines to render Alap's display-list rectangles and
+// bitmap-font glyphs offscreen. They intentionally do not use a window,
+// swapchain, TTF text stack, or any platform UI toolkit.
 package gpu
 
 import (

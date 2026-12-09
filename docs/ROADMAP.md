@@ -77,9 +77,12 @@ in the `nilLang` repository. Alap should therefore:
         graphics-pipeline display-list renderer** that consumes
         `ui/render.BuildDisplayList` output (`vkCreateGraphicsPipelines`,
         vertex/fragment SPIR-V, `vkCmdDraw`, readback checksum/pixel tests).
-        Still no surface/swapchain/window presenter, text/font/texture
-        pipeline, or Metal backend; this is not a full GPU renderer and makes
-        no hardware/real-GPU claim.
+        The same renderer now has a **textured glyph-atlas text pipeline**
+        (`R8` atlas, sampler/descriptor set, per-glyph quads, exact glyph-mask
+        pixel comparison) using `basicfont.Face7x13` printable ASCII.
+        Still no surface/swapchain/window presenter, TTF/Unicode/shaping,
+        texture/image pipeline, or Metal backend; this is not a full GPU
+        renderer and makes no hardware/real-GPU claim.
   - [x] `render.PaintTree`: reference tree walker for canvas, buttons, inputs,
         images, dividers, badges, text alignment, invisible/zero-bounds nodes,
         and cycle-safe traversal.
