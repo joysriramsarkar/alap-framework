@@ -95,12 +95,19 @@ Two reference backends are provided:
   `DrawRect`/`DrawText`/`DrawImagePlaceholder` calls. It handles page/card
   surfaces, buttons, text inputs, images, dividers, badges, alignment, invisible
   nodes, zero bounds, and cycles. Callers own the frame lifecycle:
+- `render.BuildDisplayList(node, opts)` — the software-to-display-list adapter:
+  it records the same tree walk as canonical NilLang `nilui/render` commands
+  (rect/text), and `render.RenderDisplayList` executes them on a deterministic
+  software surface. This is **not** a Vulkan/Metal backend.
 
 ```go
 r := render.NewSoftwareRenderer()
 if err := r.BeginFrame(1080, 1920); err != nil { return err }
 if err := render.PaintTree(r, page, render.PaintOptions{}); err != nil { return err }
 frame, err := r.EndFrame()
+
+dl, err := render.BuildDisplayList(page, render.DisplayListOptions{})
+surface := render.RenderDisplayList(dl, 1080, 1920)
 ```
 
 `frame.Image` is an `*image.RGBA`; tests compare deterministic PNG bytes.
@@ -148,6 +155,17 @@ native focus ring. The browser adapter ships in `platform/web`:
 writes inline announcements. Generated Android/iOS scaffolds contain native
 announcement helpers (`AlapAccessibility`) that the host app can call; they are
 scaffold hooks, not a full runtime screen-reader bridge.
+
+## Source-level UI bridge (slice 1)
+
+`compiler/uibridge` translates a deliberately narrow legacy surface — one
+`component`, `@State` fields, one `build()` tree from `Column`/`Row`/`Text`/
+`Button`/`Spacer`/`Divider`/`Image`/`Card`, safe modifiers, and one `onClick`
+handler — into canonical `component/state/render/on` source. The translated
+source is only accepted after `canonical.CheckSource` passes. Unsupported
+constructs (`@Entry`, props, imports, lifecycle/methods, complex expressions,
+other widgets) return named `UI_BRIDGE_*` diagnostics instead of being dropped.
+This is not full POS/social-app convergence.
 
 ## Reference POS app
 

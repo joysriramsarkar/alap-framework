@@ -112,8 +112,18 @@ legacy pipeline by default.
   - [x] Current boundary pinned by tests: canonical check/run works, legacy
         Alap UI/component source is rejected without fallback, and a missing
         `stdout` grant is an explicit `DeniedError`.
+  - [x] Explicit legacy naming and rollback: `alapc -legacy` /
+        `ALAP_LEGACY_FRONTEND=1` (warning, no default switch), plus a dual-run
+        conformance harness over the core examples. The harness found real
+        divergences (`.length`, `.toString`, `tags: []`) instead of hiding them.
+  - [x] Strict Alap NABC v1 version check in `Deserialize`; canonical v2 bytes
+        are rejected rather than executed under the wrong layout.
+  - [x] Source-level UI bridge slice 1 (`compiler/uibridge`): one component,
+        `@State`, `build()`, a small widget/modifier subset and `onClick`
+        hoisting; unsupported constructs get named `UI_BRIDGE_*` diagnostics.
+        The raw POS/social examples are not yet claimed to pass.
   - [ ] Legacy Alap remains default; UI/component extensions still need the
-        bridge. The two pipelines emit incompatible NABC encodings (Alap v1
+        full bridge. The two pipelines emit incompatible NABC encodings (Alap v1
         little-endian, nilLang v2 big-endian; same magic, different decoders);
         the compatibility decision and deprecation window are in
         `CONVERGENCE.md` §5, not implemented yet.
@@ -200,6 +210,10 @@ legacy pipeline by default.
   - [x] Cross-process artifact-cache lock: portable `O_EXCL` lock file, owner
         tokens, bounded contention, mtime stale takeover, owner-only release,
         and a concurrent-download test (`-race`).
+  - [x] Self-hostable registry slice (`pkg/nilpm/server`, `cmd/nilpmd`):
+        `/.well-known/nilpm.json`, canonical/signed index, artifact serving,
+        optional bearer-auth publish, safe names/paths, and client-integration
+        tests. Loopback by default; unsigned/HTTP modes warn explicitly.
   - [ ] A hosted public registry, trust-root distribution/rotation, and
         lifecycle hooks. Lifecycle hooks are deliberately not executed; NilPM
         never runs package code.

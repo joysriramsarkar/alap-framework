@@ -480,16 +480,23 @@ current behavior.
 
 ### UI bridge
 
-- [ ] Legacy `component`/`build()` is accepted as compatibility input and
-      lowered by a versioned bridge.
+- [~] Legacy `component`/`build()` is accepted as compatibility input and
+      lowered by a versioned bridge. Slice 1 (`compiler/uibridge`) translates one
+      component, `@State`, a single `build()` tree from a small widget/modifier
+      subset, and `onClick` handlers to canonical source; `@Entry`, props,
+      imports, lifecycle/methods, complex expressions, and unsupported widgets
+      are explicit refusals. Full POS/social convergence is not claimed.
 - [ ] Canonical `component`/`render` is the long-term syntax; the bridge does
       not add new canonical grammar.
 - [ ] Props, state, events, slots, keys, lifecycle and disposal survive the
       bridge.
-- [ ] Unsupported widgets and ambiguous constructs are named errors, not empty
-      nodes or silent drops.
+- [x] Unsupported widgets and ambiguous constructs are named errors, not empty
+      nodes or silent drops (slice-1 `UI_BRIDGE_*` diagnostics).
 - [x] The current boundary is pinned: canonical `Run` rejects legacy UI source
       and does not execute the Alap VM.
+- [x] A dual-run harness compares legacy and canonical output for the core
+      examples and records real divergences (`.length`, `.toString`,
+      `tags: []`) instead of hiding them.
 
 ### Package / `.nilax` format
 
@@ -564,10 +571,11 @@ canonical rejection execute on the Alap VM.
 ## 9. Evidence index
 
 - Boundary tests: `compiler/canonical/canonical_test.go`.
+- Dual-run conformance evidence: `tests/dual_conformance_test.go`.
 - Migration inventory: `tests/migration_inventory_test.go`.
 - Canonical frontend/wrappers: `compiler/canonical/canonical.go`.
-- CLI opt-in: `cmd/nilc/main.go` (`-canonical`, `-capability`,
-  `ALAP_CANONICAL_FRONTEND`).
+- CLI opt-in: `cmd/nilc/main.go` (`-canonical`, `-legacy`, `-capability`,
+  `ALAP_CANONICAL_FRONTEND`, `ALAP_LEGACY_FRONTEND`).
 - Legacy pipeline: `compiler/{lexer,parser,types,codegen}`, `runtime/vm`.
 - Reuse already landed: `web/forms`, `data/db`, `web/router` `ResponseBody`.
 - Canonical sources: `../nilLang/compiler/frontend`,

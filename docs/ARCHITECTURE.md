@@ -112,9 +112,10 @@ snippets, plus `:` commands.
 | `ui/engine` | The tree model. `UITree` (`BeginNode`/`EndNode`/`SetProp`/`SetEvent`) and `WidgetNode` (props, children, bounds, events), plus hit-testing, touch dispatch, and JSON export. |
 | `ui/layout` | Flex/leaf layout. `ComputeLayout(root, ctx)` assigns `Bounds`. |
 | `ui/state` | Reactive primitives. `Signal` (`Get`/`Set`/`Subscribe`), `Store`, and a `Reconciler` that diffs old/new trees into mutations. |
-| `ui/render` | Software rasteriser (`Canvas`, `DrawRect`, `DrawRoundedRect`, gradients, hex colour parsing), a `Renderer` abstraction with a reference `SoftwareRenderer`, and `PaintTree` for painting a laid-out widget tree. |
+| `ui/render` | Software rasteriser (`Canvas`, `DrawRect`, `DrawRoundedRect`, gradients, hex colour parsing), a `Renderer` abstraction with a reference `SoftwareRenderer`, `PaintTree` for painting a laid-out widget tree, and `BuildDisplayList`/`RenderDisplayList` for the software→display-list adapter. |
 | `ui/a11y` | Accessibility semantics groundwork: node extraction, role inference/overrides, validation (IDs, headings, focus links/cycles), deterministic focus traversal, action dispatcher, bounded live-region announcements, and a backend-independent `Bridge` key/event loop with batched `Sink` delivery. No native platform screen-reader bridge yet. |
 | `ui/bridge` | Render-tree interoperability: bidirectional `engine.WidgetNode` ↔ canonical NilLang `VNode`, stable JSON, depth/node/size bounds, cycle detection. Render-tree bridge only; it does not compile legacy `component/build` syntax. |
+| `compiler/uibridge` | Slice-1 source-level bridge: documented legacy `component`/`@State`/`build()` widget subset → canonical NilLang `component/state/render/on` source, with named `UI_BRIDGE_*` refusals. Not full POS/social convergence. |
 | `ui/theme` | `LightTheme()` / `DarkTheme()` colour palettes and tokens. |
 | `ui/widgets` | Legacy builders (`Column`, `Row`, `Text`, `Button`, `TextInput`, `Image`, `Card`, `Divider`, `Spacer`, `Switch`) plus canonical NilLang builders (`Page`, `Navigation`, `Table`/`DataGrid`, `Form`, `MetricCard`/`Dashboard`, `Modal`, `SplitPane`, `ProductCard`, `NumberInput`, `Badge`, `Tabs`, `DatePicker`, `CartLineItem`, `CartPanel`, `ReceiptPreview`) and `ValidateTree` parity checks. |
 | `examples/pos/engine` | Reference POS app rendered by `ui/engine`/`ui/layout`/`ui/render`: integer-minor-unit catalog/cart/tax/receipt, deterministic HTML and software frames. |
@@ -169,6 +170,11 @@ Ed25519 trust stores, and safe tar.gz extraction/atomic package installation.
 signed index against a supplied Ed25519 trust store. Opt-in registry discovery
 (`--discover`), bearer/basic/custom-header authorization, cross-origin credential
 stripping, and a cross-process artifact-cache lock are implemented client-side.
+
+`pkg/nilpm/server` + `cmd/nilpmd` add a **self-hostable** registry slice using
+the same wire formats: discovery, canonical/signed index, artifact serving, and
+an optional bearer-auth publish endpoint. It is loopback-first, warns on
+unsigned/HTTP/unauthenticated modes, and never extracts or executes artifacts.
 A hosted public registry, trust-root distribution/rotation, and lifecycle hooks
 remain unimplemented; hooks are deliberately never executed.
 

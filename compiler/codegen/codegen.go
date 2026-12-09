@@ -1002,6 +1002,12 @@ func (g *Generator) genCall(e *ast.CallExpr) {
 
 // ─── NABC binary serialisation ────────────────────────────────────────────────
 
+// nabcVersion is the only NABC wire version this package reads and writes.
+// It is deliberately strict: canonical NilLang's bytecode is a different
+// format (big-endian v2), and accepting an unknown version would execute
+// bytes under the wrong layout. Bump this only with a matching decoder.
+const nabcVersion uint32 = 1
+
 // Serialize converts a Module to NABC bytes.
 func Serialize(mod *Module) []byte {
 	var buf []byte
@@ -1016,7 +1022,7 @@ func Serialize(mod *Module) []byte {
 	}
 	// magic
 	buf = append(buf, []byte("NABC")...)
-	writeU32(1) // version
+	writeU32(nabcVersion)
 	writeStr(mod.Name)
 	writeU32(uint32(len(mod.Functions)))
 	for _, fn := range mod.Functions {
@@ -1092,9 +1098,12 @@ func Deserialize(data []byte) (*Module, error) {
 		return s, nil
 	}
 
-	_, err := readU32() // version
+	version, err := readU32()
 	if err != nil {
 		return nil, err
+	}
+	if version != nabcVersion {
+		return nil, fmt.Errorf("unsupported NABC bytecode version %d (want %d)", version, nabcVersion)
 	}
 
 	modName, err := readStr()

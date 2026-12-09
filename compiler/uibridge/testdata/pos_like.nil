@@ -1,0 +1,42 @@
+// pos_like.nil — small POS-shaped fixture for the source-level UI bridge.
+// It exercises the slice-1 subset only: one component, two @State fields,
+// Column/Row/Text/Button, safe modifiers, and one onClick state mutation.
+
+@Component
+component POS {
+    @State cashier: string = "Cashier #101"
+    @State itemCount: i32 = 0
+
+    build() {
+        Column {
+            Row {
+                Text(cashier)
+                    .fontSize(14)
+                    .color("#FFFFFF")
+
+                Text("Active cart")
+                    .fontSize(12)
+                    .bold()
+            }
+            .backgroundColor("#176BFF")
+            .padding({ horizontal: 16, vertical: 12 })
+            .width("100%")
+
+            Row {
+                Text("Apple ($150)")
+                    .fontSize(16)
+
+                Button("Add Apple") {
+                    onClick => {
+                        itemCount = itemCount + 1
+                    }
+                }
+                .backgroundColor("#34C759")
+                .color("#FFFFFF")
+            }
+            .padding(8)
+        }
+        .width("100%")
+        .height("100%")
+    }
+}

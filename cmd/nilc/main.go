@@ -36,7 +36,79 @@ var (
 	// is no silent fallback to the legacy Alap compiler for canonical-only
 	// source. UI/component and other Alap extensions remain on legacy Alap.
 	canonicalFlag = flag.Bool("canonical", false, "Use canonical NilLang frontend and VM (feature-tagged; no Alap extensions)")
+
+	// legacyFlag names the default pipeline explicitly. It exists so the
+	// deprecated path has a rollback switch, not so the default changes: when
+	// neither -canonical nor -legacy is set, legacy remains the default.
+	legacyFlag = flag.Bool("legacy", false, "Explicitly use the deprecated legacy Alap frontend (the default unless -canonical is set)")
 )
+
+// frontendMode identifies which frontend pipeline alapc drives.
+type frontendMode int
+
+const (
+	frontendLegacy frontendMode = iota
+	frontendCanonical
+)
+
+const legacyFrontendWarning = "alapc: warning: using the deprecated legacy Alap frontend (explicitly selected); canonical NilLang is the convergence target"
+
+// selectFrontend resolves the frontend selection without touching process
+// state so callers and tests do not need to call os.Exit.
+//
+// Precedence:
+//  1. -canonical (explicit flag)
+//  2. -legacy (explicit flag)
+//  3. ALAP_CANONICAL_FRONTEND=1
+//  4. ALAP_LEGACY_FRONTEND=1
+//  5. legacy default (no warning: it is still the default pipeline)
+//
+// -canonical and -legacy together are a usage error. A warning is returned only
+// when legacy was explicitly selected; the silent legacy default stays silent.
+func selectFrontend(canonicalFlag, legacyFlag bool, getenv func(string) string) (frontendMode, string, error) {
+	if canonicalFlag && legacyFlag {
+		return frontendLegacy, "", fmt.Errorf("alapc: -canonical and -legacy are mutually exclusive")
+	}
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+	switch {
+	case canonicalFlag:
+		return frontendCanonical, "", nil
+	case legacyFlag:
+		return frontendLegacy, legacyFrontendWarning, nil
+	case getenv("ALAP_CANONICAL_FRONTEND") == "1":
+		return frontendCanonical, "", nil
+	case getenv("ALAP_LEGACY_FRONTEND") == "1":
+		return frontendLegacy, legacyFrontendWarning, nil
+	default:
+		return frontendLegacy, "", nil
+	}
+}
+
+// canonicalAction is the operation runCanonical performs. Keeping the decision
+// pure makes the "refuse, never fall back" behavior testable without os.Exit.
+type canonicalAction int
+
+const (
+	canonicalCheck canonicalAction = iota
+	canonicalRun
+)
+
+// selectCanonicalAction rejects flags canonical cannot honor instead of
+// silently interpreting them through the legacy Alap pipeline.
+func selectCanonicalAction(check, dump, run bool, outFile string) (canonicalAction, error) {
+	if check {
+		return canonicalCheck, nil
+	}
+	if dump {
+		return canonicalCheck, fmt.Errorf("alapc: -canonical does not expose legacy NABC disassembly; use canonical NilLang tooling")
+	}
+	if run || outFile == "" {
+		return canonicalRun, nil
+	}
+	return canonicalCheck, fmt.Errorf("alapc: -canonical currently supports -check and -run; canonical bytecode output is not silently emitted in NABC format")
+}
 
 func main() {
 	flag.Func("capability", "Grant canonical NilLang capability; repeat as needed", func(value string) error { canonicalCapabilities = append(canonicalCapabilities, value); return nil })
@@ -73,6 +145,13 @@ Examples:
 		os.Exit(1)
 	}
 
+	mode, warning, err := selectFrontend(*canonicalFlag, *legacyFlag, os.Getenv)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		flag.Usage()
+		os.Exit(2)
+	}
+
 	if *nabcFlag {
 		if !*runFlag {
 			fmt.Fprintln(os.Stderr, "alapc: -nabc requires -run")
@@ -96,13 +175,17 @@ Examples:
 		return
 	}
 
+	if warning != "" {
+		fmt.Fprintln(os.Stderr, warning)
+	}
+
 	src, err := os.ReadFile(*inFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "alapc: cannot read %q: %v\n", *inFile, err)
 		os.Exit(1)
 	}
 
-	if *canonicalFlag || os.Getenv("ALAP_CANONICAL_FRONTEND") == "1" {
+	if mode == frontendCanonical {
 		runCanonical(*inFile, string(src))
 		return
 	}
@@ -148,28 +231,27 @@ Examples:
 
 func runCanonical(filename, src string) {
 	options := alapcanonical.Options{Filename: filename, SourceDir: filepath.Dir(filename), Capabilities: canonicalCapabilities}
-	if *checkFlag {
+
+	action, err := selectCanonicalAction(*checkFlag, *dumpFlag, *runFlag, *outFile)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+
+	switch action {
+	case canonicalCheck:
 		result := alapcanonical.Check(src, options)
 		if !result.OK {
 			printCanonicalDiagnostics(result)
 			os.Exit(1)
 		}
 		fmt.Printf("✓ %s canonical NilLang type-checks OK\n", filename)
-		return
-	}
-	if *dumpFlag {
-		fmt.Fprintln(os.Stderr, "alapc: -canonical does not expose legacy NABC disassembly; use canonical NilLang tooling")
-		os.Exit(1)
-	}
-	if *runFlag || *outFile == "" {
+	case canonicalRun:
 		if err := alapcanonical.Run(src, options); err != nil {
 			fmt.Fprintf(os.Stderr, "alapc: canonical runtime error: %v\n", err)
 			os.Exit(1)
 		}
-		return
 	}
-	fmt.Fprintln(os.Stderr, "alapc: -canonical currently supports -check and -run; canonical bytecode output is not silently emitted in NABC format")
-	os.Exit(1)
 }
 
 func printCanonicalDiagnostics(result alapcanonical.Result) {

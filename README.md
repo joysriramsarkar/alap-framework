@@ -50,7 +50,7 @@ source.nil ──lexer──▶ tokens ──parser──▶ AST ──type-chec
 | **Maturity** | Early-alpha / experimental. Interfaces may change. |
 | **Canonical language** | **`nilLang` (Go)** — this repo's compiler is *not* canonical. |
 | **Relationship** | See [`RELATIONSHIP.md`](./RELATIONSHIP.md) and [`docs/ROADMAP.md`](./docs/ROADMAP.md). |
-| **Known gaps** | Its **own** legacy compiler/VM remains the default; canonical NilLang is opt-in (`alapc -canonical`). UI bridge, full stdlib/`Result` parity, real platform runtimes and production validation remain incomplete. The legacy type checker is enforced: `alap check`, `alap run`, builds, and `alapc` abort on type errors. |
+| **Known gaps** | Its **own** legacy compiler/VM remains the default; canonical NilLang is opt-in (`alapc -canonical`, `-legacy` names the rollback path). The UI source bridge is slice 1 only, and a dual-run harness records remaining core divergences. Full stdlib/`Result` parity, real platform runtimes, GPU rendering, hosted registry/trust-root rotation and production validation remain incomplete. The legacy type checker is enforced: `alap check`, `alap run`, builds, and `alapc` abort on type errors. |
 
 Planned direction: converge on the canonical nilLang compiler/runtime step by
 step while keeping Alap's unique value (UI engine, platform adapters, web
@@ -117,6 +117,7 @@ alap-framework/
 go build -o bin/alap ./cmd/nil
 go build -o bin/alapc ./cmd/nilc
 go build -o bin/alap-lsp ./cmd/nills
+go build -o bin/nilpmd ./cmd/nilpmd   # optional self-hosted registry
 ```
 
 > **Note:** the binaries are named `alap`/`alapc`/`alap-lsp` (not `nil`/`nilc`/`nills`)

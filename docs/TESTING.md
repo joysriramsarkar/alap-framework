@@ -44,14 +44,14 @@ CI (`.github/workflows/ci.yml`) runs, on Linux/macOS/Windows:
 
 | Area | Test files |
 |------|-----------|
-| Compiler | `compiler/{lexer,parser,types,codegen,formatter,lsp,canonical}/*_test.go` |
+| Compiler | `compiler/{lexer,parser,types,codegen,formatter,lsp,canonical,uibridge}/*_test.go` |
 | Runtime | `runtime/{vm,actor,gc,scheduler}/*_test.go` |
 | UI | `ui/{engine,layout,render,state,theme,widgets,a11y,bridge,animation}/*_test.go` |
 | Web | `web/{router,middleware,session,server,ssr,sse,websocket,forms}/*_test.go` |
 | Data | `data/{orm,migration,db}/*_test.go` |
 | Platforms | `platform/{android,ios,linux,onuron,web}/*_test.go` |
-| Package manager | `pkg/manager/manager_test.go` |
-| End-to-end | `tests/integration_test.go`, `tests/migration_inventory_test.go`, `examples/pos/*_test.go` |
+| Package manager | `pkg/manager/*_test.go`, `pkg/nilpm/server/*_test.go` |
+| End-to-end | `tests/integration_test.go`, `tests/migration_inventory_test.go`, `tests/dual_conformance_test.go`, `examples/pos/*_test.go` |
 | Performance/soak | `tests/soak/*_test.go` (benchmarks + bounded invariants) |
 
 ---

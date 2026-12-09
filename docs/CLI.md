@@ -155,6 +155,25 @@ A hosted public registry, trust-root distribution/rotation, and package
 lifecycle hooks are not implemented; lifecycle hooks are deliberately not
 executed. Package code is never executed.
 
+### Self-hosted registry (`nilpmd`)
+
+`cmd/nilpmd` serves the NilPM wire format from a local directory:
+
+```bash
+nilpmd -root ./registry \
+       -base-url https://registry.example.com \
+       -sign-key-id my-key -sign-key-file ./key.b64 \
+       -token "$NILPM_TOKEN"
+```
+
+Routes: `/.well-known/nilpm.json`, `/index.json`, `/index.json.sig`,
+`/artifacts/<name>/<version>.tar.gz`, and optional authenticated
+`POST /api/v1/publish`. It binds to loopback by default, warns when the index is
+unsigned, when `-base-url` is missing, when publish auth is disabled, or when
+plain HTTP is used on a non-loopback address. Artifacts are stored opaquely and
+never extracted or executed. This is a self-hostable slice, not a hosted public
+registry service.
+
 ---
 
 ## `alapc` — standalone compiler
@@ -169,6 +188,7 @@ alapc [flags] [input.nil] [output.nabc]
   -dump          Print AST and bytecode disassembly
   -nabc          Run serialized NABC bytecode (requires -run)
   -canonical     Use canonical NilLang check/run (no Alap extensions)
+  -legacy        Explicitly use the deprecated legacy Alap frontend (default)
   -capability c  Grant a canonical capability (repeatable)
 ```
 
@@ -188,6 +208,11 @@ The positional form `alapc in.nil out.nabc` is also accepted. `-canonical` is
 opt-in; it rejects legacy Alap UI syntax rather than falling back to the Alap
 pipeline. `-canonical` currently supports `-check` and `-run`; `-out`/`-dump`
 return an error instead of emitting a misleading artifact.
+
+Legacy remains the default when neither `-canonical` nor `-legacy` is set.
+`-canonical` and `-legacy` are mutually exclusive. Selecting legacy explicitly
+with `-legacy` or `ALAP_LEGACY_FRONTEND=1` prints a deprecation warning;
+`ALAP_CANONICAL_FRONTEND=1` is honored only when neither flag is set.
 
 ---
 
