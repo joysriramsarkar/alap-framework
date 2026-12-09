@@ -2,11 +2,11 @@ package gpu
 
 import (
 	"context"
-	"encoding/hex"
 	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,19 +17,33 @@ import (
 	"github.com/joysriramsarkar/alap-framework/ui/render"
 	nilrender "github.com/joysriramsarkar/nilLang/pkg/nilui/render"
 	"golang.org/x/image/font"
-	"golang.org/x/image/font/basicfont"
+	"golang.org/x/image/font/gofont/goregular"
+	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
 )
 
-// TestVulkanDisplayList proves a real programmable Vulkan graphics pipeline and
-// wires it to Alap's actual software display list:
+const (
+	canvasW = 128
+	canvasH = 96
+
+	atlasColumns = 16
+	cellW        = 32
+	cellH        = 32
+	glyphPad     = 4
+	baseline     = 18
+	fontSize     = 18
+)
+
+// TestVulkanDisplayList proves real programmable Vulkan graphics pipelines
+// wired to Alap's actual software display list:
 //
 //	engine.WidgetNode tree -> render.BuildDisplayList -> rect/text commands
-//	-> C Vulkan renderer (SPIR-V, VkPipeline, glyph texture atlas, vkCmdDraw)
-//	-> offscreen image -> host RGBA readback -> pixel assertions
+//	-> TTF/Unicode glyph atlas + per-glyph UV quads
+//	-> C Vulkan renderer (SPIR-V, VkPipeline, sampled R8 glyph atlas)
+//	-> offscreen image -> host RGBA readback -> composited pixel assertions
 //
 // The C program remains headless. There is no surface, swapchain, presenter,
-// TTF shaping, Unicode coverage, or Metal path.
+// OpenType shaping, complex-script shaping, or Metal path.
 func TestVulkanDisplayList(t *testing.T) {
 	tc := detectToolchain(t)
 	glslang := findGlslang(t)
@@ -37,16 +51,16 @@ func TestVulkanDisplayList(t *testing.T) {
 	exe := buildDisplayListProbe(t, tc)
 
 	dir := t.TempDir()
-	atlas, metrics := buildFontAtlas(t)
+	atlas := buildFontAtlas(t)
 	atlasPath := filepath.Join(dir, "frame.atlas")
-	if err := os.WriteFile(atlasPath, atlas, 0o600); err != nil {
-		t.Fatalf("write font atlas: %v", err)
+	if err := os.WriteFile(atlasPath, atlas.pixels, 0o600); err != nil {
+		t.Fatalf("write glyph atlas: %v", err)
 	}
 
 	spec := filepath.Join(dir, "frame.dl")
 	raw := filepath.Join(dir, "frame.rgba")
 
-	writeDisplayList(t, spec, atlasPath, metrics, testDisplayList(t))
+	glyphs := writeDisplayList(t, spec, atlasPath, atlas, testDisplayList(t))
 	code, output := runProbe(t, exe, spec,
 		shaders.vert, shaders.frag, shaders.textVert, shaders.textFrag, raw)
 	if code == skipExitCode {
@@ -56,7 +70,7 @@ func TestVulkanDisplayList(t *testing.T) {
 		t.Fatalf("expected exit 0, got %d\noutput:\n%s", code, output)
 	}
 
-	wantSummary := "vulkan-displaylist-ok size=64x64 rects=4 vertices=24 texts=1 text_vertices=12"
+	wantSummary := "vulkan-displaylist-ok size=128x96 rects=4 vertices=24 glyphs=4 text_vertices=24"
 	if !strings.Contains(output, wantSummary) {
 		t.Fatalf("missing deterministic summary %q\noutput:\n%s", wantSummary, output)
 	}
@@ -65,22 +79,25 @@ func TestVulkanDisplayList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read raw RGBA: %v", err)
 	}
-	const width, height = 64, 64
-	if len(pixels) != width*height*4 {
-		t.Fatalf("readback length = %d, want %d", len(pixels), width*height*4)
+	if len(pixels) != canvasW*canvasH*4 {
+		t.Fatalf("readback length = %d, want %d", len(pixels), canvasW*canvasH*4)
 	}
 
-	// Four opaque rectangles plus one "A1" text run over the root background.
-	assertPixel(t, pixels, width, 1, 1, "102030ff")   // root background
-	assertPixel(t, pixels, width, 16, 16, "c86432ff") // divider
-	assertPixel(t, pixels, width, 48, 16, "32c864ff") // card background
-	assertPixel(t, pixels, width, 32, 44, "f0f010ff") // button surface
-	assertPixel(t, pixels, width, 60, 60, "102030ff") // outside every child
+	// Four opaque rectangles plus one Unicode text run over the background.
+	assertPixel(t, pixels, canvasW, 1, 1, "102030ff")    // root background
+	assertPixel(t, pixels, canvasW, 16, 16, "c86432ff")  // divider
+	assertPixel(t, pixels, canvasW, 48, 16, "32c864ff")  // card background
+	assertPixel(t, pixels, canvasW, 32, 44, "f0f010ff")  // button surface
+	assertPixel(t, pixels, canvasW, 120, 80, "102030ff") // far background
 
-	// Text origin is (26,2). The exact glyph mask is replayed from the same
-	// atlas, so every pixel inside the run must be either red text or the
-	// untouched background.
-	assertTextPixels(t, pixels, width, atlas, metrics, "A1", 26, 2, "ff0000ff", "102030ff")
+	// The text region has no rectangles. Its expected pixels are composited
+	// from the same TTF atlas and the same per-glyph quads the GPU received.
+	lit := assertTextComposition(t, pixels, atlas, glyphs,
+		image.Rect(60, 0, canvasW, 40), [4]uint8{16, 32, 48, 255})
+	if lit == 0 {
+		t.Fatal("text run contained no lit glyph pixels")
+	}
+	t.Logf("text run: %d glyph quad(s), %d lit/composited pixels checked", len(glyphs), lit)
 
 	wantHash := fmt.Sprintf("hash=%016x", fnv1a(pixels))
 	if !strings.Contains(output, wantHash) {
@@ -102,7 +119,7 @@ func TestVulkanDisplayList(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("expected exit 0 for rect-only display list, got %d\noutput:\n%s", code, output)
 		}
-		if !strings.Contains(output, "rects=1 vertices=6 texts=0 text_vertices=0") {
+		if !strings.Contains(output, "rects=1 vertices=6 glyphs=0 text_vertices=0") {
 			t.Fatalf("rect-only summary did not report an unused text path\noutput:\n%s", output)
 		}
 		pixels, err := os.ReadFile(raw)
@@ -139,7 +156,7 @@ func testDisplayList(t *testing.T) *nilrender.DisplayList {
 	t.Helper()
 
 	root := engine.NewWidgetNode("root", "Column")
-	root.Bounds = engine.Rect{X: 0, Y: 0, Width: 64, Height: 64}
+	root.Bounds = engine.Rect{X: 0, Y: 0, Width: canvasW, Height: canvasH}
 	root.SetProp("backgroundColor", "#102030")
 
 	divider := engine.NewWidgetNode("divider", "Divider")
@@ -154,11 +171,11 @@ func testDisplayList(t *testing.T) *nilrender.DisplayList {
 	button.Bounds = engine.Rect{X: 8, Y: 40, Width: 48, Height: 8}
 	button.SetProp("backgroundColor", "#F0F010")
 
-	// "A1" at 7px advance is exactly 14x13 pixels. The position avoids all
-	// rectangles so every text pixel can be compared against the atlas.
+	// Unicode text in the clear region right of the rectangles. The bounds are
+	// the clip rectangle; glyph quads carry their own atlas UVs.
 	label := engine.NewWidgetNode("label", "Text")
-	label.Bounds = engine.Rect{X: 26, Y: 2, Width: 14, Height: 13}
-	label.SetProp("text", "A1")
+	label.Bounds = engine.Rect{X: 64, Y: 2, Width: 64, Height: 32}
+	label.SetProp("text", "AΩЖé")
 	label.SetProp("color", "#FF0000")
 
 	root.Children = []*engine.WidgetNode{divider, card, button, label}
@@ -170,73 +187,157 @@ func testDisplayList(t *testing.T) *nilrender.DisplayList {
 	return list
 }
 
-// ─── bitmap font atlas ────────────────────────────────────────────────────────
+// ─── TTF / Unicode glyph atlas ────────────────────────────────────────────────
 
-type fontMetrics struct {
-	CellW      int
-	CellH      int
-	Columns    int
-	FirstASCII int
-	Advance    int
-	Ascent     int
-	AtlasW     int
-	AtlasH     int
+type fontCell struct {
+	col, row int
+	advance  float64 // pixels
 }
 
-// buildFontAtlas rasterises golang.org/x/image's fixed bitmap font into a
-// compact R8 atlas. It is a real font rasteriser (not a hand-written glyph
-// table), but it is deliberately a fixed bitmap face: no TTF outline,
-// hinting, shaping, kerning, or Unicode beyond printable ASCII.
-func buildFontAtlas(t *testing.T) ([]byte, fontMetrics) {
+type fontAtlas struct {
+	pixels []byte
+	width  int
+	height int
+	cells  map[rune]fontCell
+	face   font.Face
+}
+
+type glyphQuad struct {
+	x, y, w, h     float64
+	r, g, b, a     uint8
+	u0, v0, u1, v1 float64
+}
+
+// buildFontAtlas rasterises selected Unicode ranges from Go Regular (a real
+// OpenType font embedded in golang.org/x/image) into a fixed-cell R8 atlas.
+// It uses real glyph bounds/advances and applies font.Face.Kern between runes.
+// There is no shaping: complex scripts and contextual forms are out of scope.
+func buildFontAtlas(t *testing.T) *fontAtlas {
 	t.Helper()
 
-	face := basicfont.Face7x13
-	const (
-		first   = 32
-		last    = 126
-		columns = 16
-	)
-	cellW := face.Advance // 7px advance in the basicfont face
-	cellH := face.Height  // 13px cell: 11px ascent + 2px descent
-	rows := (last - first + 1 + columns - 1) / columns
-	metrics := fontMetrics{
-		CellW:      cellW,
-		CellH:      cellH,
-		Columns:    columns,
-		FirstASCII: first,
-		Advance:    cellW,
-		Ascent:     face.Ascent,
-		AtlasW:     columns * cellW,
-		AtlasH:     rows * cellH,
+	parsed, err := opentype.Parse(goregular.TTF)
+	if err != nil {
+		t.Fatalf("parse Go Regular TTF: %v", err)
+	}
+	face, err := opentype.NewFace(parsed, &opentype.FaceOptions{
+		Size:    fontSize,
+		DPI:     72,
+		Hinting: font.HintingNone,
+	})
+	if err != nil {
+		t.Fatalf("create OpenType face: %v", err)
+	}
+	t.Cleanup(func() { _ = face.Close() })
+
+	var runes []rune
+	for _, r := range []rune{'?'} {
+		runes = append(runes, r)
+	}
+	for _, span := range [][2]rune{
+		{0x20, 0x7E},   // printable ASCII
+		{0xA0, 0xFF},   // Latin-1 supplement
+		{0x370, 0x3FF}, // Greek
+		{0x400, 0x4FF}, // Cyrillic
+	} {
+		for r := span[0]; r <= span[1]; r++ {
+			if r == '?' {
+				continue
+			}
+			if _, _, ok := face.GlyphBounds(r); ok {
+				runes = append(runes, r)
+			}
+		}
 	}
 
-	atlas := make([]byte, metrics.AtlasW*metrics.AtlasH)
+	rows := (len(runes) + atlasColumns - 1) / atlasColumns
+	atlas := &fontAtlas{
+		pixels: make([]byte, atlasColumns*cellW*rows*cellH),
+		width:  atlasColumns * cellW,
+		height: rows * cellH,
+		cells:  make(map[rune]fontCell, len(runes)),
+		face:   face,
+	}
+
 	cell := image.NewAlpha(image.Rect(0, 0, cellW, cellH))
-	for ch := first; ch <= last; ch++ {
+	for i, r := range runes {
 		draw.Draw(cell, cell.Bounds(), image.Transparent, image.Point{}, draw.Src)
 		drawer := &font.Drawer{
 			Dst:  cell,
 			Src:  image.NewUniform(color.Alpha{A: 255}),
 			Face: face,
-			Dot:  fixed.P(0, face.Ascent),
+			Dot:  fixed.P(glyphPad, baseline),
 		}
-		drawer.DrawString(string(rune(ch)))
+		drawer.DrawString(string(r))
 
-		index := ch - first
-		cellX := (index % columns) * cellW
-		cellY := (index / columns) * cellH
+		col := i % atlasColumns
+		row := i / atlasColumns
 		for y := 0; y < cellH; y++ {
-			copy(atlas[(cellY+y)*metrics.AtlasW+cellX:], cell.Pix[y*cell.Stride:y*cell.Stride+cellW])
+			copy(atlas.pixels[(row*cellH+y)*atlas.width+col*cellW:],
+				cell.Pix[y*cell.Stride:y*cell.Stride+cellW])
 		}
+		advance, _ := face.GlyphAdvance(r)
+		atlas.cells[r] = fontCell{col: col, row: row, advance: float64(advance) / 64.0}
 	}
 
-	return atlas, metrics
+	return atlas
 }
 
-// writeDisplayList serialises rect and text commands into the small text format
-// consumed by vulkan_displaylist.c. Circle/line commands are counted and
-// skipped, not silently treated as rectangles.
-func writeDisplayList(t *testing.T, path, atlasPath string, metrics fontMetrics, list *nilrender.DisplayList) {
+// layoutText converts one display-list text run into per-glyph quads. Pen
+// positions use real advances and font.Face.Kern; each quad is clipped to the
+// text run bounds and carries atlas UVs.
+func (a *fontAtlas) layoutText(text string, x, y float64, color color.RGBA, bounds engine.Rect) []glyphQuad {
+	pen := x
+	var previous rune
+	havePrevious := false
+	var quads []glyphQuad
+
+	for _, r := range text {
+		cell, ok := a.cells[r]
+		if !ok {
+			r = '?'
+			cell = a.cells[r]
+		}
+		if havePrevious {
+			if kern, ok := a.face.(interface {
+				Kern(rune, rune) fixed.Int26_6
+			}); ok {
+				pen += float64(kern.Kern(previous, r)) / 64.0
+			}
+		}
+		previous = r
+		havePrevious = true
+
+		qx0 := pen - glyphPad
+		qy0 := y
+		qx1 := qx0 + cellW
+		qy1 := qy0 + cellH
+
+		cx0 := math.Max(qx0, bounds.X)
+		cy0 := math.Max(qy0, bounds.Y)
+		cx1 := math.Min(qx1, bounds.X+bounds.Width)
+		cy1 := math.Min(qy1, bounds.Y+bounds.Height)
+		if cx1 > cx0 && cy1 > cy0 {
+			atlasX := float64(cell.col * cellW)
+			atlasY := float64(cell.row * cellH)
+			quads = append(quads, glyphQuad{
+				x: cx0, y: cy0, w: cx1 - cx0, h: cy1 - cy0,
+				r: color.R, g: color.G, b: color.B, a: color.A,
+				u0: (atlasX + (cx0 - qx0)) / float64(a.width),
+				v0: (atlasY + (cy0 - qy0)) / float64(a.height),
+				u1: (atlasX + (cx1 - qx0)) / float64(a.width),
+				v1: (atlasY + (cy1 - qy0)) / float64(a.height),
+			})
+		}
+
+		pen += cell.advance
+	}
+	return quads
+}
+
+// writeDisplayList serialises rect and glyph commands into the small text
+// format consumed by vulkan_displaylist.c. It returns the exact glyph quads so
+// the test can composite the expected pixels independently.
+func writeDisplayList(t *testing.T, path, atlasPath string, atlas *fontAtlas, list *nilrender.DisplayList) []glyphQuad {
 	t.Helper()
 
 	if list == nil {
@@ -244,15 +345,13 @@ func writeDisplayList(t *testing.T, path, atlasPath string, metrics fontMetrics,
 	}
 
 	var builder strings.Builder
-	builder.WriteString("# generated from ui/render.BuildDisplayList\n")
-	builder.WriteString("size 64 64\n")
+	builder.WriteString("# generated from ui/render.BuildDisplayList + TTF layout\n")
+	fmt.Fprintf(&builder, "size %d %d\n", canvasW, canvasH)
 	builder.WriteString("clear 16 32 48 255\n")
-	fmt.Fprintf(&builder, "atlas %d %d %s\n", metrics.AtlasW, metrics.AtlasH, atlasPath)
-	fmt.Fprintf(&builder, "font %d %d %d %d %d %d\n",
-		metrics.CellW, metrics.CellH, metrics.Columns,
-		metrics.FirstASCII, metrics.Advance, metrics.Ascent)
+	fmt.Fprintf(&builder, "atlas %d %d %s\n", atlas.width, atlas.height, atlasPath)
 
 	rects, texts, skipped := 0, 0, 0
+	var glyphs []glyphQuad
 	for _, cmd := range list.Cmds {
 		switch cmd.Kind {
 		case "rect":
@@ -261,70 +360,105 @@ func writeDisplayList(t *testing.T, path, atlasPath string, metrics fontMetrics,
 				cmd.X, cmd.Y, cmd.W, cmd.H, cmd.R, cmd.G, cmd.B, cmd.A)
 		case "text":
 			texts++
-			fmt.Fprintf(&builder, "text %g %g %g %g %d %d %d %d %s\n",
-				cmd.X, cmd.Y, cmd.W, cmd.H, cmd.R, cmd.G, cmd.B, cmd.A,
-				hex.EncodeToString([]byte(cmd.Text)))
+			bounds := engine.Rect{X: cmd.X, Y: cmd.Y, Width: cmd.W, Height: cmd.H}
+			run := atlas.layoutText(cmd.Text, cmd.X, cmd.Y,
+				color.RGBA{R: cmd.R, G: cmd.G, B: cmd.B, A: cmd.A}, bounds)
+			glyphs = append(glyphs, run...)
+			for _, g := range run {
+				fmt.Fprintf(&builder, "glyph %g %g %g %g %d %d %d %d %.9f %.9f %.9f %.9f\n",
+					g.x, g.y, g.w, g.h, g.r, g.g, g.b, g.a,
+					g.u0, g.v0, g.u1, g.v1)
+			}
 		default:
 			skipped++
 		}
 	}
-	if rects != 4 || texts != 1 {
-		t.Fatalf("display list produced %d rects and %d text runs, want 4 and 1 (skipped %d)", rects, texts, skipped)
+	if rects != 4 || texts != 1 || len(glyphs) != 4 {
+		t.Fatalf("display list produced %d rects, %d texts, %d glyphs; want 4, 1, 4 (skipped %d)",
+			rects, texts, len(glyphs), skipped)
 	}
-	t.Logf("display list: %d rects, %d text runs, %d other commands skipped", rects, texts, skipped)
+	t.Logf("display list: %d rects, %d text runs -> %d glyph quads, %d other commands skipped",
+		rects, texts, len(glyphs), skipped)
 
 	if err := os.WriteFile(path, []byte(builder.String()), 0o600); err != nil {
 		t.Fatalf("write display list: %v", err)
 	}
+	return glyphs
 }
 
-// assertTextPixels reconstructs the expected glyph mask from the same atlas and
-// compares every pixel in the run against either the text colour or the
-// untouched background.
-func assertTextPixels(t *testing.T, pixels []byte, width int, atlas []byte, metrics fontMetrics, text string, originX, originY int, textColor, backgroundColor string) {
+// assertTextComposition rebuilds the expected pixels by compositing the same
+// glyph quads over the background with the atlas coverage values, then compares
+// the whole text region. Anti-aliasing means a one-step UNORM tolerance is
+// allowed.
+func assertTextComposition(t *testing.T, actual []byte, atlas *fontAtlas, glyphs []glyphQuad, region image.Rectangle, background [4]uint8) int {
 	t.Helper()
 
-	expected := make(map[int]bool)
-	for i, ch := range []byte(text) {
-		index := int(ch) - metrics.FirstASCII
-		if index < 0 || index >= metrics.Columns*(metrics.AtlasH/metrics.CellH) {
-			t.Fatalf("character %q is outside the generated atlas", ch)
-		}
-		cellX := (index % metrics.Columns) * metrics.CellW
-		cellY := (index / metrics.Columns) * metrics.CellH
-		for y := 0; y < metrics.CellH; y++ {
-			for x := 0; x < metrics.CellW; x++ {
-				if atlas[(cellY+y)*metrics.AtlasW+cellX+x] == 0 {
-					continue
-				}
-				expected[(originY+y)*width+originX+i*metrics.Advance+x] = true
+	expected := make([]float64, canvasW*canvasH*4)
+	for y := 0; y < canvasH; y++ {
+		for x := 0; x < canvasW; x++ {
+			offset := (y*canvasW + x) * 4
+			for c := 0; c < 4; c++ {
+				expected[offset+c] = float64(background[c])
 			}
 		}
 	}
 
-	runWidth := len([]byte(text)) * metrics.Advance
-	lit := 0
-	for y := originY; y < originY+metrics.CellH; y++ {
-		for x := originX; x < originX+runWidth; x++ {
-			offset := (y*width + x) * 4
-			got := fmt.Sprintf("%02x%02x%02x%02x",
-				pixels[offset], pixels[offset+1], pixels[offset+2], pixels[offset+3])
-			if expected[y*width+x] {
-				lit++
-				if got != textColor {
-					t.Fatalf("text pixel (%d,%d) = %s, want %s", x, y, got, textColor)
+	for _, g := range glyphs {
+		for y := int(g.y); y < int(g.y+g.h); y++ {
+			for x := int(g.x); x < int(g.x+g.w); x++ {
+				u := g.u0 + (float64(x)+0.5-float64(g.x))/g.w*(g.u1-g.u0)
+				v := g.v0 + (float64(y)+0.5-float64(g.y))/g.h*(g.v1-g.v0)
+				tx := int(u * float64(atlas.width))
+				ty := int(v * float64(atlas.height))
+				if tx < 0 {
+					tx = 0
 				}
-				continue
-			}
-			if got != backgroundColor {
-				t.Fatalf("blank text pixel (%d,%d) = %s, want background %s", x, y, got, backgroundColor)
+				if tx >= atlas.width {
+					tx = atlas.width - 1
+				}
+				if ty < 0 {
+					ty = 0
+				}
+				if ty >= atlas.height {
+					ty = atlas.height - 1
+				}
+				coverage := float64(atlas.pixels[ty*atlas.width+tx]) / 255.0
+				alpha := coverage * float64(g.a) / 255.0
+				offset := (y*canvasW + x) * 4
+				for c := 0; c < 4; c++ {
+					src := [4]float64{float64(g.r), float64(g.g), float64(g.b), float64(g.a)}[c]
+					expected[offset+c] = src*alpha + expected[offset+c]*(1-alpha)
+				}
 			}
 		}
 	}
-	if lit == 0 {
-		t.Fatal("text run contained no lit glyph pixels")
+
+	lit := 0
+	for y := region.Min.Y; y < region.Max.Y; y++ {
+		for x := region.Min.X; x < region.Max.X; x++ {
+			offset := (y*canvasW + x) * 4
+			nonBackground := false
+			for c := 0; c < 3; c++ {
+				got := int(actual[offset+c])
+				want := int(math.Round(expected[offset+c]))
+				if got < want-1 || got > want+1 {
+					wire := (y*canvasW + x) * 4
+					t.Fatalf("text pixel (%d,%d) channel %d = %d, want %d±1 (got=%02x%02x%02x%02x want=%02x%02x%02x%02x)",
+						x, y, c, got, want,
+						actual[wire], actual[wire+1], actual[wire+2], actual[wire+3],
+						int(math.Round(expected[wire])), int(math.Round(expected[wire+1])),
+						int(math.Round(expected[wire+2])), int(math.Round(expected[wire+3])))
+				}
+				if got != int(background[c]) {
+					nonBackground = true
+				}
+			}
+			if nonBackground {
+				lit++
+			}
+		}
 	}
-	t.Logf("text run %q: %d lit pixels matched the atlas", text, lit)
+	return lit
 }
 
 func assertPixel(t *testing.T, pixels []byte, width, x, y int, want string) {

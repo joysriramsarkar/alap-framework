@@ -7,27 +7,28 @@
  * display list produced by Alap's `ui/render.BuildDisplayList`:
  *
  *   rect commands -> flat-coloured triangle quads
- *   text commands -> glyph quads sampled from an R8 bitmap-font atlas
+ *   glyph commands -> per-glyph textured quads sampled from an R8 atlas
  *
  * Both pipelines use real SPIR-V shader modules, vertex buffers, a render pass,
  * vkCmdDraw, an offscreen image, image-to-buffer copy, and host readback. The
- * text path adds a sampled texture, a sampler, a descriptor set, and alpha
+ * glyph path adds a sampled texture, a sampler, a descriptor set, and alpha
  * blending. It is still headless: no VkSurfaceKHR, swapchain, window, present
- * loop, TTF outline shaping, Unicode coverage, or Metal path.
+ * loop, OpenType shaping, complex-script coverage, or Metal path.
  *
  * Display-list format:
  *
  *   size <width> <height>
  *   clear <r> <g> <b> <a>
  *   atlas <atlas-width> <atlas-height> <path-to-r8-atlas>
- *   font <cell-w> <cell-h> <columns> <first-ascii> <advance> <ascent>
  *   rect <x> <y> <w> <h> <r> <g> <b> <a>
- *   text <x> <y> <w> <h> <r> <g> <b> <a> <hex-encoded-utf8>
+ *   glyph <x> <y> <w> <h> <r> <g> <b> <a> <u0> <v0> <u1> <v1>
  *   # comment
  *
- * Atlas and font lines are optional; a rect-only display list uses only the
- * solid-colour pipeline. Colours are 0..255. Coordinates are display-list
- * pixels with a top-left origin and are clipped to the image.
+ * The atlas line is optional; a rect-only display list uses only the
+ * solid-colour pipeline. Glyph UVs are produced by the Go TTF layout pass, so
+ * C does not contain font metrics or a character map. Colours are 0..255.
+ * Coordinates are display-list pixels with a top-left origin and are clipped to
+ * the image.
  *
  * Build:
  *   cc -O2 -std=c11 -o vulkan_displaylist vulkan_displaylist.c -lvulkan
@@ -51,8 +52,7 @@
 #include <string.h>
 
 #define MAX_RECTS 4096
-#define MAX_TEXTS 256
-#define MAX_TEXT_BYTES 255
+#define MAX_GLYPHS 8192
 #define MAX_DIM 4096
 #define MAX_ATLAS_DIM 4096
 #define EXIT_SKIP 77
@@ -65,9 +65,8 @@ typedef struct {
 typedef struct {
     double x, y, w, h;
     unsigned r, g, b, a;
-    unsigned char bytes[MAX_TEXT_BYTES];
-    int length;
-} TextRun;
+    double u0, v0, u1, v1;
+} GlyphQuad;
 
 typedef struct {
     int width;
@@ -84,16 +83,8 @@ typedef struct {
     int atlas_height;
     char atlas_path[1024];
 
-    int have_font;
-    int cell_width;
-    int cell_height;
-    int columns;
-    int first_ascii;
-    int advance;
-    int ascent;
-
-    TextRun texts[MAX_TEXTS];
-    int text_count;
+    GlyphQuad glyphs[MAX_GLYPHS];
+    int glyph_count;
 } Scene;
 
 typedef struct {
@@ -150,39 +141,6 @@ typedef struct {
     const char *text_vert_path;
     const char *text_frag_path;
 } Context;
-
-static int hex_value(int c)
-{
-    if (c >= '0' && c <= '9') {
-        return c - '0';
-    }
-    if (c >= 'a' && c <= 'f') {
-        return c - 'a' + 10;
-    }
-    if (c >= 'A' && c <= 'F') {
-        return c - 'A' + 10;
-    }
-    return -1;
-}
-
-static int decode_hex(const char *hex, unsigned char *out, int max)
-{
-    size_t length = strlen(hex);
-    size_t i;
-
-    if (length == 0 || (length % 2) != 0 || length / 2 > (size_t)max) {
-        return -1;
-    }
-    for (i = 0; i < length; i += 2) {
-        int high = hex_value((unsigned char)hex[i]);
-        int low = hex_value((unsigned char)hex[i + 1]);
-        if (high < 0 || low < 0) {
-            return -1;
-        }
-        out[i / 2] = (unsigned char)((high << 4) | low);
-    }
-    return (int)(length / 2);
-}
 
 static int parse_scene(const char *path, Scene *scene)
 {
@@ -254,26 +212,6 @@ static int parse_scene(const char *path, Scene *scene)
             continue;
         }
 
-        if (strcmp(directive, "font") == 0) {
-            if (sscanf(line, "font %d %d %d %d %d %d", &scene->cell_width,
-                       &scene->cell_height, &scene->columns,
-                       &scene->first_ascii, &scene->advance,
-                       &scene->ascent) != 6 ||
-                scene->cell_width <= 0 || scene->cell_height <= 0 ||
-                scene->columns <= 0 || scene->first_ascii < 0 ||
-                scene->first_ascii > 255 || scene->advance <= 0 ||
-                scene->ascent < 0 || scene->ascent >= scene->cell_height) {
-                fprintf(stderr,
-                        "vulkan-error: line %d: font needs cell-w cell-h "
-                        "columns first-ascii advance ascent\n",
-                        line_number);
-                fclose(file);
-                return 0;
-            }
-            scene->have_font = 1;
-            continue;
-        }
-
         if (strcmp(directive, "rect") == 0) {
             Rect *rect;
 
@@ -315,49 +253,41 @@ static int parse_scene(const char *path, Scene *scene)
             continue;
         }
 
-        if (strcmp(directive, "text") == 0) {
-            TextRun *run;
-            char hex[1024];
-            int decoded;
+        if (strcmp(directive, "glyph") == 0) {
+            GlyphQuad *glyph;
 
-            if (scene->text_count >= MAX_TEXTS) {
+            if (scene->glyph_count >= MAX_GLYPHS) {
                 fprintf(stderr,
-                        "vulkan-error: line %d: too many text runs (max %d)\n",
-                        line_number, MAX_TEXTS);
+                        "vulkan-error: line %d: too many glyphs (max %d)\n",
+                        line_number, MAX_GLYPHS);
                 fclose(file);
                 return 0;
             }
-            run = &scene->texts[scene->text_count];
-            if (sscanf(line, "text %lf %lf %lf %lf %u %u %u %u %1023s",
-                       &run->x, &run->y, &run->w, &run->h, &run->r, &run->g,
-                       &run->b, &run->a, hex) != 9) {
+            glyph = &scene->glyphs[scene->glyph_count];
+            if (sscanf(line,
+                       "glyph %lf %lf %lf %lf %u %u %u %u %lf %lf %lf %lf",
+                       &glyph->x, &glyph->y, &glyph->w, &glyph->h,
+                       &glyph->r, &glyph->g, &glyph->b, &glyph->a,
+                       &glyph->u0, &glyph->v0, &glyph->u1, &glyph->v1) != 12) {
                 fprintf(stderr,
-                        "vulkan-error: line %d: text needs x y w h r g b a "
-                        "hex-string\n",
+                        "vulkan-error: line %d: glyph needs x y w h r g b a "
+                        "u0 v0 u1 v1\n",
                         line_number);
                 fclose(file);
                 return 0;
             }
-            if (run->w <= 0.0 || run->h <= 0.0 || run->r > 255u ||
-                run->g > 255u || run->b > 255u || run->a > 255u) {
+            if (glyph->w <= 0.0 || glyph->h <= 0.0 || glyph->r > 255u ||
+                glyph->g > 255u || glyph->b > 255u || glyph->a > 255u ||
+                glyph->u0 < 0.0 || glyph->v0 < 0.0 || glyph->u1 > 1.0 ||
+                glyph->v1 > 1.0 || glyph->u1 < glyph->u0 ||
+                glyph->v1 < glyph->v0) {
                 fprintf(stderr,
-                        "vulkan-error: line %d: text bounds must be positive "
-                        "and colour channels 0..255\n",
+                        "vulkan-error: line %d: glyph bounds/UVs are invalid\n",
                         line_number);
                 fclose(file);
                 return 0;
             }
-            decoded = decode_hex(hex, run->bytes, MAX_TEXT_BYTES);
-            if (decoded <= 0) {
-                fprintf(stderr,
-                        "vulkan-error: line %d: text string is not valid even-"
-                        "length hex\n",
-                        line_number);
-                fclose(file);
-                return 0;
-            }
-            run->length = decoded;
-            scene->text_count++;
+            scene->glyph_count++;
             continue;
         }
 
@@ -377,24 +307,14 @@ static int parse_scene(const char *path, Scene *scene)
         fprintf(stderr, "vulkan-error: display list has no clear line\n");
         return 0;
     }
-    if (scene->rect_count == 0 && scene->text_count == 0) {
+    if (scene->rect_count == 0 && scene->glyph_count == 0) {
         fprintf(stderr,
-                "vulkan-error: display list has no rectangles or text runs\n");
+                "vulkan-error: display list has no rectangles or glyphs\n");
         return 0;
     }
-    if ((scene->text_count > 0 || scene->have_atlas || scene->have_font) &&
-        (!scene->have_atlas || !scene->have_font)) {
+    if (scene->glyph_count > 0 && !scene->have_atlas) {
         fprintf(stderr,
-                "vulkan-error: text rendering requires both atlas and font "
-                "lines\n");
-        return 0;
-    }
-    if (scene->have_atlas &&
-        ((scene->atlas_width % scene->cell_width) != 0 ||
-         (scene->atlas_height % scene->cell_height) != 0)) {
-        fprintf(stderr,
-                "vulkan-error: atlas dimensions must be exact multiples of "
-                "the cell size\n");
+                "vulkan-error: glyph rendering requires an atlas line\n");
         return 0;
     }
 
@@ -469,113 +389,83 @@ static RectVertex *build_rect_vertices(const Scene *scene, uint32_t *out_count)
     return vertices;
 }
 
-/* Build one textured quad per glyph, clipping to the text run bounds/image. */
-static TextVertex *build_text_vertices(const Scene *scene, uint32_t *out_count)
+/* Build one textured quad per glyph. The Go layout pass already clips glyph
+ * quads to the text-run bounds; C additionally clips to the viewport and
+ * adjusts UVs proportionally. */
+static TextVertex *build_glyph_vertices(const Scene *scene, uint32_t *out_count)
 {
     TextVertex *vertices;
     uint32_t count = 0;
-    int glyph_count;
-    size_t max_vertices = 0;
 
     *out_count = 0;
-    if (scene->text_count == 0) {
+    if (scene->glyph_count == 0) {
         return NULL;
     }
 
-    glyph_count = scene->columns * (scene->atlas_height / scene->cell_height);
-    for (int i = 0; i < scene->text_count; i++) {
-        max_vertices += (size_t)scene->texts[i].length * 6u;
-    }
-    if (max_vertices == 0) {
-        return NULL;
-    }
-
-    vertices = calloc(max_vertices, sizeof(*vertices));
+    vertices = calloc((size_t)scene->glyph_count * 6u, sizeof(*vertices));
     if (vertices == NULL) {
         fprintf(stderr, "vulkan-error: out of memory\n");
         return NULL;
     }
 
-    for (int t = 0; t < scene->text_count; t++) {
-        const TextRun *run = &scene->texts[t];
+    for (int i = 0; i < scene->glyph_count; i++) {
+        const GlyphQuad *glyph = &scene->glyphs[i];
+        double dx0 = glyph->x;
+        double dy0 = glyph->y;
+        double dx1 = glyph->x + glyph->w;
+        double dy1 = glyph->y + glyph->h;
+        double cx0 = max_double(dx0, 0.0);
+        double cy0 = max_double(dy0, 0.0);
+        double cx1 = min_double(dx1, (double)scene->width);
+        double cy1 = min_double(dy1, (double)scene->height);
+        double span_x = glyph->u1 - glyph->u0;
+        double span_y = glyph->v1 - glyph->v0;
+        double u0, v0, u1, v1;
+        float colour[4];
+        float corners[4][2];
+        float uvs[4][2];
 
-        for (int i = 0; i < run->length; i++) {
-            int ch = run->bytes[i];
-            int index = ch - scene->first_ascii;
-            double cell_x;
-            double cell_y;
-            double dx0, dy0, dx1, dy1;
-            double cx0, cy0, cx1, cy1;
-            double u0, v0, u1, v1;
-            float colour[4];
-            float corners[4][2];
-            float uvs[4][2];
+        if (cx1 <= cx0 || cy1 <= cy0) {
+            continue;
+        }
 
-            if (index < 0 || index >= glyph_count) {
-                ch = '?';
-                index = ch - scene->first_ascii;
-                if (index < 0 || index >= glyph_count) {
-                    continue;
-                }
-            }
+        u0 = glyph->u0 + span_x * ((cx0 - dx0) / glyph->w);
+        u1 = glyph->u0 + span_x * ((cx1 - dx0) / glyph->w);
+        v0 = glyph->v0 + span_y * ((cy0 - dy0) / glyph->h);
+        v1 = glyph->v0 + span_y * ((cy1 - dy0) / glyph->h);
 
-            cell_x = (double)(index % scene->columns) * scene->cell_width;
-            cell_y = (double)(index / scene->columns) * scene->cell_height;
-            dx0 = run->x + (double)i * scene->advance;
-            dy0 = run->y;
-            dx1 = dx0 + scene->cell_width;
-            dy1 = dy0 + scene->cell_height;
+        colour[0] = channel_f(glyph->r);
+        colour[1] = channel_f(glyph->g);
+        colour[2] = channel_f(glyph->b);
+        colour[3] = channel_f(glyph->a);
 
-            cx0 = max_double(dx0, run->x);
-            cy0 = max_double(dy0, run->y);
-            cx1 = min_double(dx1, run->x + run->w);
-            cy1 = min_double(dy1, run->y + run->h);
-            cx0 = max_double(cx0, 0.0);
-            cy0 = max_double(cy0, 0.0);
-            cx1 = min_double(cx1, (double)scene->width);
-            cy1 = min_double(cy1, (double)scene->height);
-            if (cx1 <= cx0 || cy1 <= cy0) {
-                continue;
-            }
+        corners[0][0] = (float)(cx0 / (double)scene->width * 2.0 - 1.0);
+        corners[0][1] = (float)(cy0 / (double)scene->height * 2.0 - 1.0);
+        corners[1][0] = (float)(cx1 / (double)scene->width * 2.0 - 1.0);
+        corners[1][1] = corners[0][1];
+        corners[2][0] = corners[0][0];
+        corners[2][1] = (float)(cy1 / (double)scene->height * 2.0 - 1.0);
+        corners[3][0] = corners[1][0];
+        corners[3][1] = corners[2][1];
 
-            u0 = (cell_x + (cx0 - dx0)) / (double)scene->atlas_width;
-            u1 = (cell_x + (cx1 - dx0)) / (double)scene->atlas_width;
-            v0 = (cell_y + (cy0 - dy0)) / (double)scene->atlas_height;
-            v1 = (cell_y + (cy1 - dy0)) / (double)scene->atlas_height;
+        uvs[0][0] = (float)u0;
+        uvs[0][1] = (float)v0;
+        uvs[1][0] = (float)u1;
+        uvs[1][1] = (float)v0;
+        uvs[2][0] = (float)u0;
+        uvs[2][1] = (float)v1;
+        uvs[3][0] = (float)u1;
+        uvs[3][1] = (float)v1;
 
-            colour[0] = channel_f(run->r);
-            colour[1] = channel_f(run->g);
-            colour[2] = channel_f(run->b);
-            colour[3] = channel_f(run->a);
-
-            corners[0][0] = (float)(cx0 / (double)scene->width * 2.0 - 1.0);
-            corners[0][1] = (float)(cy0 / (double)scene->height * 2.0 - 1.0);
-            corners[1][0] = (float)(cx1 / (double)scene->width * 2.0 - 1.0);
-            corners[1][1] = corners[0][1];
-            corners[2][0] = corners[0][0];
-            corners[2][1] = (float)(cy1 / (double)scene->height * 2.0 - 1.0);
-            corners[3][0] = corners[1][0];
-            corners[3][1] = corners[2][1];
-
-            uvs[0][0] = (float)u0;
-            uvs[0][1] = (float)v0;
-            uvs[1][0] = (float)u1;
-            uvs[1][1] = (float)v0;
-            uvs[2][0] = (float)u0;
-            uvs[2][1] = (float)v1;
-            uvs[3][0] = (float)u1;
-            uvs[3][1] = (float)v1;
-
-            {
-                const int order[6] = {0, 1, 2, 1, 3, 2};
-                for (int v = 0; v < 6; v++) {
-                    TextVertex *vertex = &vertices[count++];
-                    vertex->position[0] = corners[order[v]][0];
-                    vertex->position[1] = corners[order[v]][1];
-                    vertex->uv[0] = uvs[order[v]][0];
-                    vertex->uv[1] = uvs[order[v]][1];
-                    memcpy(vertex->color, colour, sizeof(colour));
-                }
+        {
+            const int order[6] = {0, 1, 2, 1, 3, 2};
+            for (int v = 0; v < 6; v++) {
+                TextVertex *vertex = &vertices[count++];
+                vertex->position[0] = corners[order[v]][0];
+                vertex->position[1] = corners[order[v]][1];
+                vertex->uv[0] = uvs[order[v]][0];
+                vertex->uv[1] = uvs[order[v]][1];
+                memcpy(vertex->color, colour, sizeof(colour));
             }
         }
     }
@@ -1297,8 +1187,8 @@ int main(int argc, char **argv)
     if (rect_vertices == NULL && rect_vertex_count > 0) {
         goto cleanup;
     }
-    if (scene.text_count > 0) {
-        text_vertices = build_text_vertices(&scene, &text_vertex_count);
+    if (scene.glyph_count > 0) {
+        text_vertices = build_glyph_vertices(&scene, &text_vertex_count);
         if (text_vertices == NULL && text_vertex_count > 0) {
             goto cleanup;
         }
@@ -1853,10 +1743,10 @@ int main(int argc, char **argv)
     {
         uint64_t hash =
             fnv1a(pixels, (size_t)scene.width * (size_t)scene.height * 4u);
-        printf("vulkan-displaylist-ok size=%dx%d rects=%d vertices=%u texts=%d "
+        printf("vulkan-displaylist-ok size=%dx%d rects=%d vertices=%u glyphs=%d "
                "text_vertices=%u hash=%016llx format=VK_FORMAT_R8G8B8A8_UNORM\n",
                scene.width, scene.height, scene.rect_count,
-               (unsigned)rect_vertex_count, scene.text_count,
+               (unsigned)rect_vertex_count, scene.glyph_count,
                (unsigned)text_vertex_count, (unsigned long long)hash);
     }
 

@@ -21,11 +21,11 @@ are reference backends. A real **offscreen Vulkan** proof lives in `tests/gpu`:
 an API path (instance/device/render pass/clear-attachments/readback) and a
 shader-based display-list renderer that consumes `render.BuildDisplayList`
 output (vertex/fragment SPIR-V, `vkCreateGraphicsPipelines`, `vkCmdDraw`,
-offscreen readback), including a textured glyph-atlas text pipeline
-(`basicfont.Face7x13`, R8 atlas, sampler/descriptor set), against lavapipe in
-CI. It is not a swapchain/window presenter, TTF/Unicode/shaping text engine,
-image pipeline, or Metal backend; GPU/Vulkan/Metal UI renderers remain future
-work.
+offscreen readback), including a textured TTF/Unicode glyph-atlas text
+pipeline (`gofont/goregular`, anti-aliased R8 atlas, per-glyph UV quads,
+sampler/descriptor set), against lavapipe in CI. It is not a swapchain/window
+presenter, OpenType shaping/complex-script text engine, image pipeline, or
+Metal backend; GPU/Vulkan/Metal UI renderers remain future work.
 
 ## Widget tree
 
@@ -106,8 +106,8 @@ Two reference backends are provided:
   it records the same tree walk as canonical NilLang `nilui/render` commands
   (rect/text), and `render.RenderDisplayList` executes them on a deterministic
   software surface. The offscreen Vulkan proof (`tests/gpu`) consumes both rect
-  and text commands through real shader pipelines (flat quads and a bitmap-font
-  glyph atlas); this is **not** a Vulkan/Metal UI backend.
+  and text commands through real shader pipelines (flat quads and an
+  anti-aliased TTF glyph atlas); this is **not** a Vulkan/Metal UI backend.
 
 ```go
 r := render.NewSoftwareRenderer()
