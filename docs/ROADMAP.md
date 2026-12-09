@@ -80,10 +80,18 @@ in the `nilLang` repository. Alap should therefore:
         The same renderer now has a **textured TTF/Unicode glyph-atlas text
         pipeline** (`R8` atlas, sampler/descriptor set, per-glyph UV quads,
         anti-aliased coverage, real advances/kern, composited pixel comparison)
-        using OpenType Go Regular with ASCII/Latin-1/Greek/Cyrillic coverage.
-        Still no surface/swapchain/window presenter, OpenType shaping/complex
-        scripts, texture/image pipeline, or Metal backend; this is not a full
-        GPU renderer and makes no hardware/real-GPU claim.
+        using OpenType Go Regular with ASCII/Latin-1/Greek/Cyrillic coverage,
+        plus an **RGBA texture/image pipeline** (`R8G8B8A8_UNORM` asset,
+        sampler/descriptor set, nearest-filtered quad, checkerboard pixel test).
+        Still no window pixel readback or multi-frame presenter loop,
+        OpenType shaping/complex scripts, rounded-corner/clipping compositor,
+        or Metal backend; this is not a full GPU renderer and makes no
+        hardware/real-GPU claim.
+  - [~] GPU: real **XCB surface + swapchain present** proof
+        (`tests/gpu/swapchain`, CI under Xvfb/lavapipe): real `VkSurfaceKHR`
+        via `VK_KHR_xcb_surface`, `VkSwapchainKHR` via `VK_KHR_swapchain`,
+        and one acquire/clear/present. No window pixel readback, UI/text
+        rendering, or full presenter/compositor claim.
   - [x] `render.PaintTree`: reference tree walker for canvas, buttons, inputs,
         images, dividers, badges, text alignment, invisible/zero-bounds nodes,
         and cycle-safe traversal.

@@ -23,9 +23,14 @@ shader-based display-list renderer that consumes `render.BuildDisplayList`
 output (vertex/fragment SPIR-V, `vkCreateGraphicsPipelines`, `vkCmdDraw`,
 offscreen readback), including a textured TTF/Unicode glyph-atlas text
 pipeline (`gofont/goregular`, anti-aliased R8 atlas, per-glyph UV quads,
-sampler/descriptor set), against lavapipe in CI. It is not a swapchain/window
-presenter, OpenType shaping/complex-script text engine, image pipeline, or
-Metal backend; GPU/Vulkan/Metal UI renderers remain future work.
+sampler/descriptor set) and an RGBA image-texture pipeline, against lavapipe in
+CI. A bounded **XCB surface + swapchain present** proof in `tests/gpu/swapchain`
+creates a real XCB window, `VkSurfaceKHR` (`VK_KHR_xcb_surface`), and
+`VkSwapchainKHR`
+(`VK_KHR_swapchain`) and performs one acquire/clear/present; it does not read
+back presented window pixels, render UI/text, or act as a full compositor.
+OpenType shaping/complex-script text, image pipeline, and Metal backend remain
+future work.
 
 ## Widget tree
 
@@ -106,8 +111,9 @@ Two reference backends are provided:
   it records the same tree walk as canonical NilLang `nilui/render` commands
   (rect/text), and `render.RenderDisplayList` executes them on a deterministic
   software surface. The offscreen Vulkan proof (`tests/gpu`) consumes both rect
-  and text commands through real shader pipelines (flat quads and an
-  anti-aliased TTF glyph atlas); this is **not** a Vulkan/Metal UI backend.
+  and text commands through real shader pipelines (flat quads, an
+  anti-aliased TTF glyph atlas, and an RGBA image texture); this is **not** a
+  Vulkan/Metal UI backend.
 
 ```go
 r := render.NewSoftwareRenderer()
