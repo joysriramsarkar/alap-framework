@@ -70,7 +70,12 @@ in the `nilLang` repository. Alap should therefore:
         hidden-modal/state-flow test; this is the `ui/engine` pipeline, not the
         legacy VM UI path.
 - [x] Renderer backend abstraction with a reference `SoftwareRenderer`; existing
-      `Canvas` API preserved. GPU/Vulkan/Metal backends remain future work.
+      `Canvas` API preserved.
+  - [~] GPU: real **offscreen Vulkan** API proof (`tests/gpu`, CI against
+        lavapipe) covering instance/device/render pass/`vkCmdClearAttachments`/
+        image-to-buffer readback and pixel validation. No swapchain/window
+        presenter, shaders, text/UI pipelines, or Metal backend yet; this is not
+        a full GPU renderer and makes no hardware/real-GPU claim.
   - [x] `render.PaintTree`: reference tree walker for canvas, buttons, inputs,
         images, dividers, badges, text alignment, invisible/zero-bounds nodes,
         and cycle-safe traversal.

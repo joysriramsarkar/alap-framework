@@ -17,8 +17,10 @@ engine.WidgetNode tree ──► ui/layout.ComputeLayout ──► bounds on eve
 ```
 
 The engine is backend independent. The software rasteriser and HTML projection
-are reference backends; GPU, Vulkan, Metal, and native screen-reader bridges are
-not implemented.
+are reference backends. A real **offscreen Vulkan** proof lives in `tests/gpu`
+(instance/device/render pass/clear-attachments/readback against lavapipe in
+CI); it is not a swapchain/window presenter, shader/UI pipeline, or Metal
+backend. GPU/Vulkan/Metal UI renderers remain future work.
 
 ## Widget tree
 
