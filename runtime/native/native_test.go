@@ -118,8 +118,7 @@ func TestNativeRunnerParityWithLegacyVM(t *testing.T) {
 			if err := legacyVM.Run(); err != nil {
 				t.Fatalf("legacy VM: %v", err)
 			}
-			legacyOutput := strings.TrimRight(legacyVM.Output(), "\n")
-
+			legacyOutput := strings.TrimRight(strings.ReplaceAll(legacyVM.Output(), "\r\n", "\n"), "\n")
 			imagePath := filepath.Join(dir, tc.name+".nabc")
 			if err := os.WriteFile(imagePath, image, 0o644); err != nil {
 				t.Fatal(err)
@@ -128,7 +127,7 @@ func TestNativeRunnerParityWithLegacyVM(t *testing.T) {
 			if err != nil {
 				t.Fatalf("native runner: %v\n%s", err, output)
 			}
-			nativeOutput := strings.TrimRight(string(output), "\n")
+			nativeOutput := strings.TrimRight(strings.ReplaceAll(string(output), "\r\n", "\n"), "\n")
 			if nativeOutput != legacyOutput {
 				t.Fatalf("native/legacy mismatch:\nnative: %q\nlegacy: %q", nativeOutput, legacyOutput)
 			}
