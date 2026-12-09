@@ -20,11 +20,13 @@
  *   size <width> <height>
  *   clear <r> <g> <b> <a>
  *   atlas <atlas-width> <atlas-height> <path-to-r8-atlas>
+ *   texture <width> <height> <path-to-rgba8-texture>
  *   rect <x> <y> <w> <h> <r> <g> <b> <a>
+ *   image <x> <y> <w> <h> <r> <g> <b> <a>
  *   glyph <x> <y> <w> <h> <r> <g> <b> <a> <u0> <v0> <u1> <v1>
  *   # comment
  *
- * The atlas line is optional; a rect-only display list uses only the
+ * The atlas/texture lines are optional; a rect-only display list uses only the
  * solid-colour pipeline. Glyph UVs are produced by the Go TTF layout pass, so
  * C does not contain font metrics or a character map. Colours are 0..255.
  * Coordinates are display-list pixels with a top-left origin and are clipped to
@@ -53,6 +55,7 @@
 
 #define MAX_RECTS 4096
 #define MAX_GLYPHS 8192
+#define MAX_IMAGES 256
 #define MAX_DIM 4096
 #define MAX_ATLAS_DIM 4096
 #define EXIT_SKIP 77
@@ -67,6 +70,11 @@ typedef struct {
     unsigned r, g, b, a;
     double u0, v0, u1, v1;
 } GlyphQuad;
+
+typedef struct {
+    double x, y, w, h;
+    unsigned r, g, b, a;
+} ImageQuad;
 
 typedef struct {
     int width;
@@ -85,6 +93,14 @@ typedef struct {
 
     GlyphQuad glyphs[MAX_GLYPHS];
     int glyph_count;
+
+    int have_texture;
+    int texture_width;
+    int texture_height;
+    char texture_path[1024];
+
+    ImageQuad images[MAX_IMAGES];
+    int image_count;
 } Scene;
 
 typedef struct {
@@ -115,6 +131,8 @@ typedef struct {
     VkDeviceMemory vertex_memory;
     VkBuffer text_vertex_buffer;
     VkDeviceMemory text_vertex_memory;
+    VkBuffer image_vertex_buffer;
+    VkDeviceMemory image_vertex_memory;
     VkBuffer readback_buffer;
     VkDeviceMemory readback_memory;
     VkShaderModule vert_module;
@@ -134,12 +152,24 @@ typedef struct {
     VkDescriptorSetLayout descriptor_layout;
     VkDescriptorPool descriptor_pool;
     VkDescriptorSet descriptor_set;
+    VkImage image_texture_image;
+    VkDeviceMemory image_texture_memory;
+    VkImageView image_texture_view;
+    VkSampler image_texture_sampler;
+    VkBuffer image_texture_staging;
+    VkDeviceMemory image_texture_staging_memory;
+    VkDescriptorPool image_descriptor_pool;
+    VkDescriptorSet image_descriptor_set;
+    VkShaderModule image_vert_module;
+    VkShaderModule image_frag_module;
+    VkPipeline image_pipeline;
     void *mapped;
     VkFence fence;
     const char *vert_path;
     const char *frag_path;
     const char *text_vert_path;
     const char *text_frag_path;
+    const char *image_frag_path;
 } Context;
 
 static int parse_scene(const char *path, Scene *scene)
@@ -209,6 +239,23 @@ static int parse_scene(const char *path, Scene *scene)
                 return 0;
             }
             scene->have_atlas = 1;
+            continue;
+        }
+
+        if (strcmp(directive, "texture") == 0) {
+            if (sscanf(line, "texture %d %d %1023s", &scene->texture_width,
+                       &scene->texture_height, scene->texture_path) != 3 ||
+                scene->texture_width <= 0 || scene->texture_height <= 0 ||
+                scene->texture_width > MAX_ATLAS_DIM ||
+                scene->texture_height > MAX_ATLAS_DIM) {
+                fprintf(stderr,
+                        "vulkan-error: line %d: texture needs two dimensions "
+                        "in 1..%d and a path\n",
+                        line_number, MAX_ATLAS_DIM);
+                fclose(file);
+                return 0;
+            }
+            scene->have_texture = 1;
             continue;
         }
 
@@ -291,6 +338,39 @@ static int parse_scene(const char *path, Scene *scene)
             continue;
         }
 
+        if (strcmp(directive, "image") == 0) {
+            ImageQuad *image;
+
+            if (scene->image_count >= MAX_IMAGES) {
+                fprintf(stderr,
+                        "vulkan-error: line %d: too many images (max %d)\n",
+                        line_number, MAX_IMAGES);
+                fclose(file);
+                return 0;
+            }
+            image = &scene->images[scene->image_count];
+            if (sscanf(line, "image %lf %lf %lf %lf %u %u %u %u", &image->x,
+                       &image->y, &image->w, &image->h, &image->r, &image->g,
+                       &image->b, &image->a) != 8) {
+                fprintf(stderr,
+                        "vulkan-error: line %d: image needs x y w h r g b a\n",
+                        line_number);
+                fclose(file);
+                return 0;
+            }
+            if (image->w <= 0.0 || image->h <= 0.0 || image->r > 255u ||
+                image->g > 255u || image->b > 255u || image->a > 255u) {
+                fprintf(stderr,
+                        "vulkan-error: line %d: image bounds/colour are "
+                        "invalid\n",
+                        line_number);
+                fclose(file);
+                return 0;
+            }
+            scene->image_count++;
+            continue;
+        }
+
         fprintf(stderr, "vulkan-error: line %d: unknown directive '%s'\n",
                 line_number, directive);
         fclose(file);
@@ -307,14 +387,21 @@ static int parse_scene(const char *path, Scene *scene)
         fprintf(stderr, "vulkan-error: display list has no clear line\n");
         return 0;
     }
-    if (scene->rect_count == 0 && scene->glyph_count == 0) {
+    if (scene->rect_count == 0 && scene->glyph_count == 0 &&
+        scene->image_count == 0) {
         fprintf(stderr,
-                "vulkan-error: display list has no rectangles or glyphs\n");
+                "vulkan-error: display list has no rectangles, images, or "
+                "glyphs\n");
         return 0;
     }
     if (scene->glyph_count > 0 && !scene->have_atlas) {
         fprintf(stderr,
                 "vulkan-error: glyph rendering requires an atlas line\n");
+        return 0;
+    }
+    if (scene->image_count > 0 && !scene->have_texture) {
+        fprintf(stderr,
+                "vulkan-error: image rendering requires a texture line\n");
         return 0;
     }
 
@@ -438,6 +525,87 @@ static TextVertex *build_glyph_vertices(const Scene *scene, uint32_t *out_count)
         colour[1] = channel_f(glyph->g);
         colour[2] = channel_f(glyph->b);
         colour[3] = channel_f(glyph->a);
+
+        corners[0][0] = (float)(cx0 / (double)scene->width * 2.0 - 1.0);
+        corners[0][1] = (float)(cy0 / (double)scene->height * 2.0 - 1.0);
+        corners[1][0] = (float)(cx1 / (double)scene->width * 2.0 - 1.0);
+        corners[1][1] = corners[0][1];
+        corners[2][0] = corners[0][0];
+        corners[2][1] = (float)(cy1 / (double)scene->height * 2.0 - 1.0);
+        corners[3][0] = corners[1][0];
+        corners[3][1] = corners[2][1];
+
+        uvs[0][0] = (float)u0;
+        uvs[0][1] = (float)v0;
+        uvs[1][0] = (float)u1;
+        uvs[1][1] = (float)v0;
+        uvs[2][0] = (float)u0;
+        uvs[2][1] = (float)v1;
+        uvs[3][0] = (float)u1;
+        uvs[3][1] = (float)v1;
+
+        {
+            const int order[6] = {0, 1, 2, 1, 3, 2};
+            for (int v = 0; v < 6; v++) {
+                TextVertex *vertex = &vertices[count++];
+                vertex->position[0] = corners[order[v]][0];
+                vertex->position[1] = corners[order[v]][1];
+                vertex->uv[0] = uvs[order[v]][0];
+                vertex->uv[1] = uvs[order[v]][1];
+                memcpy(vertex->color, colour, sizeof(colour));
+            }
+        }
+    }
+
+    *out_count = count;
+    return vertices;
+}
+
+/* Build two triangles per visible image quad, UV 0..1 over the RGBA texture. */
+static TextVertex *build_image_vertices(const Scene *scene, uint32_t *out_count)
+{
+    TextVertex *vertices;
+    uint32_t count = 0;
+
+    *out_count = 0;
+    if (scene->image_count == 0) {
+        return NULL;
+    }
+
+    vertices = calloc((size_t)scene->image_count * 6u, sizeof(*vertices));
+    if (vertices == NULL) {
+        fprintf(stderr, "vulkan-error: out of memory\n");
+        return NULL;
+    }
+
+    for (int i = 0; i < scene->image_count; i++) {
+        const ImageQuad *image = &scene->images[i];
+        double dx0 = image->x;
+        double dy0 = image->y;
+        double dx1 = image->x + image->w;
+        double dy1 = image->y + image->h;
+        double cx0 = max_double(dx0, 0.0);
+        double cy0 = max_double(dy0, 0.0);
+        double cx1 = min_double(dx1, (double)scene->width);
+        double cy1 = min_double(dy1, (double)scene->height);
+        double u0, v0, u1, v1;
+        float colour[4];
+        float corners[4][2];
+        float uvs[4][2];
+
+        if (cx1 <= cx0 || cy1 <= cy0 || image->a == 0u) {
+            continue;
+        }
+
+        u0 = (cx0 - dx0) / image->w;
+        u1 = (cx1 - dx0) / image->w;
+        v0 = (cy0 - dy0) / image->h;
+        v1 = (cy1 - dy0) / image->h;
+
+        colour[0] = channel_f(image->r);
+        colour[1] = channel_f(image->g);
+        colour[2] = channel_f(image->b);
+        colour[3] = channel_f(image->a);
 
         corners[0][0] = (float)(cx0 / (double)scene->width * 2.0 - 1.0);
         corners[0][1] = (float)(cy0 / (double)scene->height * 2.0 - 1.0);
@@ -734,21 +902,12 @@ static int create_rect_pipeline(Context *ctx)
                                     &binding, attributes, 2, &ctx->pipeline);
 }
 
-static int create_text_pipeline(Context *ctx)
+static int create_texture_pipeline_layout(Context *ctx)
 {
     VkDescriptorSetLayoutBinding descriptor_binding;
     VkDescriptorSetLayoutCreateInfo descriptor_info;
     VkPipelineLayoutCreateInfo layout_info;
-    VkVertexInputBindingDescription binding;
-    VkVertexInputAttributeDescription attributes[3];
     VkResult result;
-
-    if (!create_shader_module(ctx->device, ctx->text_vert_path,
-                              &ctx->text_vert_module) ||
-        !create_shader_module(ctx->device, ctx->text_frag_path,
-                              &ctx->text_frag_module)) {
-        return 0;
-    }
 
     memset(&descriptor_binding, 0, sizeof(descriptor_binding));
     descriptor_binding.binding = 0;
@@ -779,8 +938,22 @@ static int create_text_pipeline(Context *ctx)
                                     &ctx->text_pipeline_layout);
     if (result != VK_SUCCESS) {
         fprintf(stderr,
-                "vulkan-error: vkCreatePipelineLayout(text) failed (%d)\n",
+                "vulkan-error: vkCreatePipelineLayout(texture) failed (%d)\n",
                 (int)result);
+        return 0;
+    }
+    return 1;
+}
+
+static int create_text_pipeline(Context *ctx)
+{
+    VkVertexInputBindingDescription binding;
+    VkVertexInputAttributeDescription attributes[3];
+
+    if (!create_shader_module(ctx->device, ctx->text_vert_path,
+                              &ctx->text_vert_module) ||
+        !create_shader_module(ctx->device, ctx->text_frag_path,
+                              &ctx->text_frag_module)) {
         return 0;
     }
 
@@ -807,6 +980,43 @@ static int create_text_pipeline(Context *ctx)
                                     ctx->text_frag_module,
                                     ctx->text_pipeline_layout, &binding,
                                     attributes, 3, &ctx->text_pipeline);
+}
+
+static int create_image_pipeline(Context *ctx)
+{
+    VkVertexInputBindingDescription binding;
+    VkVertexInputAttributeDescription attributes[3];
+
+    if (!create_shader_module(ctx->device, ctx->text_vert_path,
+                              &ctx->image_vert_module) ||
+        !create_shader_module(ctx->device, ctx->image_frag_path,
+                              &ctx->image_frag_module)) {
+        return 0;
+    }
+
+    memset(&binding, 0, sizeof(binding));
+    binding.binding = 0;
+    binding.stride = sizeof(TextVertex);
+    binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+
+    memset(attributes, 0, sizeof(attributes));
+    attributes[0].location = 0;
+    attributes[0].binding = 0;
+    attributes[0].format = VK_FORMAT_R32G32_SFLOAT;
+    attributes[0].offset = offsetof(TextVertex, position);
+    attributes[1].location = 1;
+    attributes[1].binding = 0;
+    attributes[1].format = VK_FORMAT_R32G32_SFLOAT;
+    attributes[1].offset = offsetof(TextVertex, uv);
+    attributes[2].location = 2;
+    attributes[2].binding = 0;
+    attributes[2].format = VK_FORMAT_R32G32B32A32_SFLOAT;
+    attributes[2].offset = offsetof(TextVertex, color);
+
+    return create_graphics_pipeline(ctx, ctx->image_vert_module,
+                                    ctx->image_frag_module,
+                                    ctx->text_pipeline_layout, &binding,
+                                    attributes, 3, &ctx->image_pipeline);
 }
 
 static int create_buffer(Context *ctx, VkDeviceSize size, VkBufferUsageFlags usage,
@@ -1053,6 +1263,236 @@ static int create_atlas_resources(Context *ctx, const Scene *scene)
     return 1;
 }
 
+static int create_image_resources(Context *ctx, const Scene *scene)
+{
+    VkImageCreateInfo image_info;
+    VkMemoryRequirements reqs;
+    VkMemoryAllocateInfo alloc;
+    VkImageViewCreateInfo view_info;
+    VkSamplerCreateInfo sampler_info;
+    VkDescriptorPoolSize pool_size;
+    VkDescriptorPoolCreateInfo pool_info;
+    VkDescriptorSetAllocateInfo set_alloc;
+    VkDescriptorImageInfo image_info_desc;
+    VkWriteDescriptorSet write;
+    VkResult result;
+    uint32_t memory_type = 0;
+    size_t texture_bytes = (size_t)scene->texture_width *
+                           (size_t)scene->texture_height * 4u;
+
+    if (!create_buffer(ctx, (VkDeviceSize)texture_bytes,
+                       VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                       &ctx->image_texture_staging,
+                       &ctx->image_texture_staging_memory,
+                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                           VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+        return 0;
+    }
+    result = vkMapMemory(ctx->device, ctx->image_texture_staging_memory, 0,
+                         VK_WHOLE_SIZE, 0, &ctx->mapped);
+    if (result != VK_SUCCESS) {
+        fprintf(stderr,
+                "vulkan-error: vkMapMemory(image-texture) failed (%d)\n",
+                (int)result);
+        return 0;
+    }
+    if (!load_into_mapped(scene->texture_path, ctx->mapped, texture_bytes)) {
+        vkUnmapMemory(ctx->device, ctx->image_texture_staging_memory);
+        ctx->mapped = NULL;
+        return 0;
+    }
+    vkUnmapMemory(ctx->device, ctx->image_texture_staging_memory);
+    ctx->mapped = NULL;
+
+    memset(&image_info, 0, sizeof(image_info));
+    image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    image_info.imageType = VK_IMAGE_TYPE_2D;
+    image_info.format = VK_FORMAT_R8G8B8A8_UNORM;
+    image_info.extent.width = (uint32_t)scene->texture_width;
+    image_info.extent.height = (uint32_t)scene->texture_height;
+    image_info.extent.depth = 1;
+    image_info.mipLevels = 1;
+    image_info.arrayLayers = 1;
+    image_info.samples = VK_SAMPLE_COUNT_1_BIT;
+    image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+    image_info.usage =
+        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    image_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+    result = vkCreateImage(ctx->device, &image_info, NULL,
+                           &ctx->image_texture_image);
+    if (result != VK_SUCCESS) {
+        fprintf(stderr, "vulkan-error: vkCreateImage(texture) failed (%d)\n",
+                (int)result);
+        return 0;
+    }
+
+    vkGetImageMemoryRequirements(ctx->device, ctx->image_texture_image, &reqs);
+    if (!find_memory_type(ctx->physical_device, reqs.memoryTypeBits,
+                          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0,
+                          &memory_type)) {
+        fprintf(stderr,
+                "vulkan-error: no DEVICE_LOCAL memory type for texture\n");
+        return 0;
+    }
+    memset(&alloc, 0, sizeof(alloc));
+    alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    alloc.allocationSize = reqs.size;
+    alloc.memoryTypeIndex = memory_type;
+    result = vkAllocateMemory(ctx->device, &alloc, NULL,
+                              &ctx->image_texture_memory);
+    if (result != VK_SUCCESS) {
+        fprintf(stderr, "vulkan-error: vkAllocateMemory(texture) failed (%d)\n",
+                (int)result);
+        return 0;
+    }
+    result = vkBindImageMemory(ctx->device, ctx->image_texture_image,
+                               ctx->image_texture_memory, 0);
+    if (result != VK_SUCCESS) {
+        fprintf(stderr,
+                "vulkan-error: vkBindImageMemory(texture) failed (%d)\n",
+                (int)result);
+        return 0;
+    }
+
+    memset(&view_info, 0, sizeof(view_info));
+    view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    view_info.image = ctx->image_texture_image;
+    view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view_info.format = VK_FORMAT_R8G8B8A8_UNORM;
+    view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    view_info.subresourceRange.baseMipLevel = 0;
+    view_info.subresourceRange.levelCount = 1;
+    view_info.subresourceRange.baseArrayLayer = 0;
+    view_info.subresourceRange.layerCount = 1;
+    result = vkCreateImageView(ctx->device, &view_info, NULL,
+                               &ctx->image_texture_view);
+    if (result != VK_SUCCESS) {
+        fprintf(stderr,
+                "vulkan-error: vkCreateImageView(texture) failed (%d)\n",
+                (int)result);
+        return 0;
+    }
+
+    memset(&sampler_info, 0, sizeof(sampler_info));
+    sampler_info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    sampler_info.magFilter = VK_FILTER_NEAREST;
+    sampler_info.minFilter = VK_FILTER_NEAREST;
+    sampler_info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    sampler_info.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sampler_info.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sampler_info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sampler_info.maxLod = 0.0f;
+    result = vkCreateSampler(ctx->device, &sampler_info, NULL,
+                             &ctx->image_texture_sampler);
+    if (result != VK_SUCCESS) {
+        fprintf(stderr, "vulkan-error: vkCreateSampler(texture) failed (%d)\n",
+                (int)result);
+        return 0;
+    }
+
+    memset(&pool_size, 0, sizeof(pool_size));
+    pool_size.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    pool_size.descriptorCount = 1;
+    memset(&pool_info, 0, sizeof(pool_info));
+    pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    pool_info.maxSets = 1;
+    pool_info.poolSizeCount = 1;
+    pool_info.pPoolSizes = &pool_size;
+    result = vkCreateDescriptorPool(ctx->device, &pool_info, NULL,
+                                    &ctx->image_descriptor_pool);
+    if (result != VK_SUCCESS) {
+        fprintf(stderr, "vulkan-error: vkCreateDescriptorPool failed (%d)\n",
+                (int)result);
+        return 0;
+    }
+
+    memset(&set_alloc, 0, sizeof(set_alloc));
+    set_alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    set_alloc.descriptorPool = ctx->image_descriptor_pool;
+    set_alloc.descriptorSetCount = 1;
+    set_alloc.pSetLayouts = &ctx->descriptor_layout;
+    result = vkAllocateDescriptorSets(ctx->device, &set_alloc,
+                                      &ctx->image_descriptor_set);
+    if (result != VK_SUCCESS) {
+        fprintf(stderr,
+                "vulkan-error: vkAllocateDescriptorSets failed (%d)\n",
+                (int)result);
+        return 0;
+    }
+
+    memset(&image_info_desc, 0, sizeof(image_info_desc));
+    image_info_desc.sampler = ctx->image_texture_sampler;
+    image_info_desc.imageView = ctx->image_texture_view;
+    image_info_desc.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+    memset(&write, 0, sizeof(write));
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = ctx->image_descriptor_set;
+    write.dstBinding = 0;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.pImageInfo = &image_info_desc;
+    vkUpdateDescriptorSets(ctx->device, 1, &write, 0, NULL);
+
+    return 1;
+}
+
+static void record_image_texture_upload(VkCommandBuffer cmd, Context *ctx,
+                                        const Scene *scene)
+{
+    VkImageMemoryBarrier barrier;
+    VkBufferImageCopy copy;
+
+    memset(&barrier, 0, sizeof(barrier));
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = ctx->image_texture_image;
+    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    barrier.subresourceRange.baseMipLevel = 0;
+    barrier.subresourceRange.levelCount = 1;
+    barrier.subresourceRange.baseArrayLayer = 0;
+    barrier.subresourceRange.layerCount = 1;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL,
+                         1, &barrier);
+
+    memset(&copy, 0, sizeof(copy));
+    copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    copy.imageSubresource.mipLevel = 0;
+    copy.imageSubresource.baseArrayLayer = 0;
+    copy.imageSubresource.layerCount = 1;
+    copy.imageExtent.width = (uint32_t)scene->texture_width;
+    copy.imageExtent.height = (uint32_t)scene->texture_height;
+    copy.imageExtent.depth = 1;
+    vkCmdCopyBufferToImage(cmd, ctx->image_texture_staging,
+                           ctx->image_texture_image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+
+    memset(&barrier, 0, sizeof(barrier));
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = ctx->image_texture_image;
+    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    barrier.subresourceRange.baseMipLevel = 0;
+    barrier.subresourceRange.levelCount = 1;
+    barrier.subresourceRange.baseArrayLayer = 0;
+    barrier.subresourceRange.layerCount = 1;
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0,
+                         NULL, 1, &barrier);
+}
+
 static void record_atlas_upload(VkCommandBuffer cmd, Context *ctx,
                                 const Scene *scene)
 {
@@ -1124,8 +1564,10 @@ int main(int argc, char **argv)
     Context ctx;
     RectVertex *rect_vertices = NULL;
     TextVertex *text_vertices = NULL;
+    TextVertex *image_vertices = NULL;
     uint32_t rect_vertex_count = 0;
     uint32_t text_vertex_count = 0;
+    uint32_t image_vertex_count = 0;
     uint8_t *pixels = NULL;
     const char *display_list_path;
     const char *output_path;
@@ -1163,21 +1605,22 @@ int main(int argc, char **argv)
     int rc = 1;
     FILE *out_file = NULL;
 
-    if (argc != 7) {
+    if (argc != 8) {
         fprintf(stderr,
                 "vulkan-error: usage: %s <display-list> <vert.spv> <frag.spv> "
-                "<text-vert.spv> <text-frag.spv> <out.rgba>\n",
+                "<text-vert.spv> <text-frag.spv> <image-frag.spv> <out.rgba>\n",
                 argv[0]);
         return 1;
     }
     display_list_path = argv[1];
-    output_path = argv[6];
+    output_path = argv[7];
 
     memset(&ctx, 0, sizeof(ctx));
     ctx.vert_path = argv[2];
     ctx.frag_path = argv[3];
     ctx.text_vert_path = argv[4];
     ctx.text_frag_path = argv[5];
+    ctx.image_frag_path = argv[6];
 
     if (!parse_scene(display_list_path, &scene)) {
         return 1;
@@ -1193,10 +1636,17 @@ int main(int argc, char **argv)
             goto cleanup;
         }
     }
-    if (rect_vertex_count == 0 && text_vertex_count == 0) {
+    if (scene.image_count > 0) {
+        image_vertices = build_image_vertices(&scene, &image_vertex_count);
+        if (image_vertices == NULL && image_vertex_count > 0) {
+            goto cleanup;
+        }
+    }
+    if (rect_vertex_count == 0 && text_vertex_count == 0 &&
+        image_vertex_count == 0) {
         fprintf(stderr,
-                "vulkan-error: every rectangle and glyph was clipped away; "
-                "nothing to draw\n");
+                "vulkan-error: every rectangle, image, and glyph was clipped "
+                "away; nothing to draw\n");
         goto cleanup;
     }
 
@@ -1491,6 +1941,12 @@ int main(int argc, char **argv)
         ctx.mapped = NULL;
     }
 
+    if (text_vertex_count > 0 || image_vertex_count > 0) {
+        if (!create_texture_pipeline_layout(&ctx)) {
+            goto cleanup;
+        }
+    }
+
     if (text_vertex_count > 0) {
         if (!create_text_pipeline(&ctx)) {
             goto cleanup;
@@ -1518,6 +1974,36 @@ int main(int argc, char **argv)
         memcpy(ctx.mapped, text_vertices,
                (size_t)text_vertex_count * sizeof(TextVertex));
         vkUnmapMemory(ctx.device, ctx.text_vertex_memory);
+        ctx.mapped = NULL;
+    }
+
+    if (image_vertex_count > 0) {
+        if (!create_image_pipeline(&ctx)) {
+            goto cleanup;
+        }
+        if (!create_image_resources(&ctx, &scene)) {
+            goto cleanup;
+        }
+        if (!create_buffer(&ctx,
+                           (VkDeviceSize)image_vertex_count *
+                               sizeof(TextVertex),
+                           VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                           &ctx.image_vertex_buffer, &ctx.image_vertex_memory,
+                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+            goto cleanup;
+        }
+        result = vkMapMemory(ctx.device, ctx.image_vertex_memory, 0,
+                             VK_WHOLE_SIZE, 0, &ctx.mapped);
+        if (result != VK_SUCCESS) {
+            fprintf(stderr,
+                    "vulkan-error: vkMapMemory(image-vertex) failed (%d)\n",
+                    (int)result);
+            goto cleanup;
+        }
+        memcpy(ctx.mapped, image_vertices,
+               (size_t)image_vertex_count * sizeof(TextVertex));
+        vkUnmapMemory(ctx.device, ctx.image_vertex_memory);
         ctx.mapped = NULL;
     }
 
@@ -1566,7 +2052,7 @@ int main(int argc, char **argv)
         goto cleanup;
     }
 
-    /* ---- Record: atlas upload, clear, draw rects, draw text, copy ---- */
+    /* ---- Record: texture uploads, clear, draw rects, images, text, copy ---- */
     memset(&begin_info, 0, sizeof(begin_info));
     begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -1580,6 +2066,9 @@ int main(int argc, char **argv)
 
     if (text_vertex_count > 0) {
         record_atlas_upload(ctx.command_buffer, &ctx, &scene);
+    }
+    if (image_vertex_count > 0) {
+        record_image_texture_upload(ctx.command_buffer, &ctx, &scene);
     }
 
     memset(&clear_value, 0, sizeof(clear_value));
@@ -1625,6 +2114,18 @@ int main(int argc, char **argv)
         vkCmdBindVertexBuffers(ctx.command_buffer, 0, 1, &ctx.vertex_buffer,
                                &vertex_offset);
         vkCmdDraw(ctx.command_buffer, rect_vertex_count, 1, 0, 0);
+    }
+
+    if (image_vertex_count > 0) {
+        vkCmdBindPipeline(ctx.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          ctx.image_pipeline);
+        vkCmdBindDescriptorSets(ctx.command_buffer,
+                                VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                ctx.text_pipeline_layout, 0, 1,
+                                &ctx.image_descriptor_set, 0, NULL);
+        vkCmdBindVertexBuffers(ctx.command_buffer, 0, 1,
+                               &ctx.image_vertex_buffer, &vertex_offset);
+        vkCmdDraw(ctx.command_buffer, image_vertex_count, 1, 0, 0);
     }
 
     if (text_vertex_count > 0) {
@@ -1744,10 +2245,12 @@ int main(int argc, char **argv)
         uint64_t hash =
             fnv1a(pixels, (size_t)scene.width * (size_t)scene.height * 4u);
         printf("vulkan-displaylist-ok size=%dx%d rects=%d vertices=%u glyphs=%d "
-               "text_vertices=%u hash=%016llx format=VK_FORMAT_R8G8B8A8_UNORM\n",
+               "text_vertices=%u images=%d image_vertices=%u "
+               "hash=%016llx format=VK_FORMAT_R8G8B8A8_UNORM\n",
                scene.width, scene.height, scene.rect_count,
                (unsigned)rect_vertex_count, scene.glyph_count,
-               (unsigned)text_vertex_count, (unsigned long long)hash);
+               (unsigned)text_vertex_count, scene.image_count,
+               (unsigned)image_vertex_count, (unsigned long long)hash);
     }
 
     rc = 0;
@@ -1764,6 +2267,9 @@ cleanup:
         ctx.mapped = NULL;
     }
     if (ctx.device != VK_NULL_HANDLE) {
+        if (ctx.image_pipeline != VK_NULL_HANDLE) {
+            vkDestroyPipeline(ctx.device, ctx.image_pipeline, NULL);
+        }
         if (ctx.text_pipeline != VK_NULL_HANDLE) {
             vkDestroyPipeline(ctx.device, ctx.text_pipeline, NULL);
         }
@@ -1776,12 +2282,27 @@ cleanup:
         if (ctx.pipeline_layout != VK_NULL_HANDLE) {
             vkDestroyPipelineLayout(ctx.device, ctx.pipeline_layout, NULL);
         }
+        if (ctx.image_descriptor_pool != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(ctx.device, ctx.image_descriptor_pool, NULL);
+        }
         if (ctx.descriptor_pool != VK_NULL_HANDLE) {
             vkDestroyDescriptorPool(ctx.device, ctx.descriptor_pool, NULL);
         }
         if (ctx.descriptor_layout != VK_NULL_HANDLE) {
             vkDestroyDescriptorSetLayout(ctx.device, ctx.descriptor_layout,
                                          NULL);
+        }
+        if (ctx.image_texture_sampler != VK_NULL_HANDLE) {
+            vkDestroySampler(ctx.device, ctx.image_texture_sampler, NULL);
+        }
+        if (ctx.image_texture_view != VK_NULL_HANDLE) {
+            vkDestroyImageView(ctx.device, ctx.image_texture_view, NULL);
+        }
+        if (ctx.image_texture_image != VK_NULL_HANDLE) {
+            vkDestroyImage(ctx.device, ctx.image_texture_image, NULL);
+        }
+        if (ctx.image_texture_memory != VK_NULL_HANDLE) {
+            vkFreeMemory(ctx.device, ctx.image_texture_memory, NULL);
         }
         if (ctx.atlas_sampler != VK_NULL_HANDLE) {
             vkDestroySampler(ctx.device, ctx.atlas_sampler, NULL);
@@ -1822,6 +2343,12 @@ cleanup:
         if (ctx.text_vertex_memory != VK_NULL_HANDLE) {
             vkFreeMemory(ctx.device, ctx.text_vertex_memory, NULL);
         }
+        if (ctx.image_vertex_buffer != VK_NULL_HANDLE) {
+            vkDestroyBuffer(ctx.device, ctx.image_vertex_buffer, NULL);
+        }
+        if (ctx.image_vertex_memory != VK_NULL_HANDLE) {
+            vkFreeMemory(ctx.device, ctx.image_vertex_memory, NULL);
+        }
         if (ctx.vertex_buffer != VK_NULL_HANDLE) {
             vkDestroyBuffer(ctx.device, ctx.vertex_buffer, NULL);
         }
@@ -1833,6 +2360,12 @@ cleanup:
         }
         if (ctx.atlas_staging_memory != VK_NULL_HANDLE) {
             vkFreeMemory(ctx.device, ctx.atlas_staging_memory, NULL);
+        }
+        if (ctx.image_texture_staging != VK_NULL_HANDLE) {
+            vkDestroyBuffer(ctx.device, ctx.image_texture_staging, NULL);
+        }
+        if (ctx.image_texture_staging_memory != VK_NULL_HANDLE) {
+            vkFreeMemory(ctx.device, ctx.image_texture_staging_memory, NULL);
         }
         if (ctx.framebuffer != VK_NULL_HANDLE) {
             vkDestroyFramebuffer(ctx.device, ctx.framebuffer, NULL);
@@ -1861,6 +2394,7 @@ cleanup:
     free(pixels);
     free(rect_vertices);
     free(text_vertices);
+    free(image_vertices);
     free(physical_devices);
     free(queue_families);
     return rc;

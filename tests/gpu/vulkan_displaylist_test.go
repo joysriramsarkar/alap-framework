@@ -56,13 +56,18 @@ func TestVulkanDisplayList(t *testing.T) {
 	if err := os.WriteFile(atlasPath, atlas.pixels, 0o600); err != nil {
 		t.Fatalf("write glyph atlas: %v", err)
 	}
+	texturePath := filepath.Join(dir, "frame.texture")
+	if err := os.WriteFile(texturePath, checkerboardTexture(), 0o600); err != nil {
+		t.Fatalf("write image texture: %v", err)
+	}
 
 	spec := filepath.Join(dir, "frame.dl")
 	raw := filepath.Join(dir, "frame.rgba")
 
-	glyphs := writeDisplayList(t, spec, atlasPath, atlas, testDisplayList(t))
+	glyphs := writeDisplayList(t, spec, atlasPath, texturePath, atlas, testDisplayList(t))
 	code, output := runProbe(t, exe, spec,
-		shaders.vert, shaders.frag, shaders.textVert, shaders.textFrag, raw)
+		shaders.vert, shaders.frag, shaders.textVert, shaders.textFrag,
+		shaders.imageFrag, raw)
 	if code == skipExitCode {
 		t.Skipf("Vulkan runtime unavailable: %s", strings.TrimSpace(output))
 	}
@@ -70,7 +75,7 @@ func TestVulkanDisplayList(t *testing.T) {
 		t.Fatalf("expected exit 0, got %d\noutput:\n%s", code, output)
 	}
 
-	wantSummary := "vulkan-displaylist-ok size=128x96 rects=4 vertices=24 glyphs=4 text_vertices=24"
+	wantSummary := "vulkan-displaylist-ok size=128x96 rects=4 vertices=24 glyphs=4 text_vertices=24 images=1 image_vertices=6"
 	if !strings.Contains(output, wantSummary) {
 		t.Fatalf("missing deterministic summary %q\noutput:\n%s", wantSummary, output)
 	}
@@ -89,6 +94,13 @@ func TestVulkanDisplayList(t *testing.T) {
 	assertPixel(t, pixels, canvasW, 48, 16, "32c864ff")  // card background
 	assertPixel(t, pixels, canvasW, 32, 44, "f0f010ff")  // button surface
 	assertPixel(t, pixels, canvasW, 120, 80, "102030ff") // far background
+
+	// Checkerboard RGBA texture drawn at (24,28) size 16x8. Each 4x4 texel
+	// quadrant maps to an 8x4 screen quadrant with nearest filtering.
+	assertPixel(t, pixels, canvasW, 24, 28, "ff0000ff") // red
+	assertPixel(t, pixels, canvasW, 32, 28, "0000ffff") // blue
+	assertPixel(t, pixels, canvasW, 24, 32, "00ff00ff") // green
+	assertPixel(t, pixels, canvasW, 32, 32, "ffff00ff") // yellow
 
 	// The text region has no rectangles. Its expected pixels are composited
 	// from the same TTF atlas and the same per-glyph quads the GPU received.
@@ -112,7 +124,8 @@ func TestVulkanDisplayList(t *testing.T) {
 			t.Fatal(err)
 		}
 		code, output := runProbe(t, exe, spec,
-			shaders.vert, shaders.frag, shaders.textVert, shaders.textFrag, raw)
+			shaders.vert, shaders.frag, shaders.textVert, shaders.textFrag,
+			shaders.imageFrag, raw)
 		if code == skipExitCode {
 			t.Skipf("Vulkan runtime unavailable: %s", strings.TrimSpace(output))
 		}
@@ -136,7 +149,7 @@ func TestVulkanDisplayList(t *testing.T) {
 		}
 		code, output := runProbe(t, exe, bad,
 			shaders.vert, shaders.frag, shaders.textVert, shaders.textFrag,
-			filepath.Join(t.TempDir(), "bad.rgba"))
+			shaders.imageFrag, filepath.Join(t.TempDir(), "bad.rgba"))
 		if code == skipExitCode {
 			t.Skipf("Vulkan runtime unavailable: %s", strings.TrimSpace(output))
 		}
@@ -184,7 +197,43 @@ func testDisplayList(t *testing.T) *nilrender.DisplayList {
 	if err != nil {
 		t.Fatalf("build display list: %v", err)
 	}
+	// The canonical display list has no image payload yet. Append a synthetic
+	// image command to exercise the real RGBA texture pipeline; this is not an
+	// integration claim for ui/render image assets.
+	list.Push(nilrender.Cmd{
+		Kind: "image",
+		X:    24, Y: 28, W: 16, H: 8,
+		R: 255, G: 255, B: 255, A: 255,
+	})
 	return list
+}
+
+// checkerboardTexture returns an 8x8 RGBA image with four 4x4 quadrants:
+// red, blue, green, yellow. It is a real image asset uploaded through a
+// VkImage + VkSampler + descriptor set.
+func checkerboardTexture() []byte {
+	const size = 8
+	quadrants := [4][4]uint8{
+		{255, 0, 0, 255},   // top-left red
+		{0, 0, 255, 255},   // top-right blue
+		{0, 255, 0, 255},   // bottom-left green
+		{255, 255, 0, 255}, // bottom-right yellow
+	}
+	pixels := make([]byte, size*size*4)
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			quadrant := 0
+			if x >= size/2 {
+				quadrant++
+			}
+			if y >= size/2 {
+				quadrant += 2
+			}
+			offset := (y*size + x) * 4
+			copy(pixels[offset:offset+4], quadrants[quadrant][:])
+		}
+	}
+	return pixels
 }
 
 // ─── TTF / Unicode glyph atlas ────────────────────────────────────────────────
@@ -334,10 +383,10 @@ func (a *fontAtlas) layoutText(text string, x, y float64, color color.RGBA, boun
 	return quads
 }
 
-// writeDisplayList serialises rect and glyph commands into the small text
+// writeDisplayList serialises rect/image/glyph commands into the small text
 // format consumed by vulkan_displaylist.c. It returns the exact glyph quads so
 // the test can composite the expected pixels independently.
-func writeDisplayList(t *testing.T, path, atlasPath string, atlas *fontAtlas, list *nilrender.DisplayList) []glyphQuad {
+func writeDisplayList(t *testing.T, path, atlasPath, texturePath string, atlas *fontAtlas, list *nilrender.DisplayList) []glyphQuad {
 	t.Helper()
 
 	if list == nil {
@@ -349,14 +398,19 @@ func writeDisplayList(t *testing.T, path, atlasPath string, atlas *fontAtlas, li
 	fmt.Fprintf(&builder, "size %d %d\n", canvasW, canvasH)
 	builder.WriteString("clear 16 32 48 255\n")
 	fmt.Fprintf(&builder, "atlas %d %d %s\n", atlas.width, atlas.height, atlasPath)
+	fmt.Fprintf(&builder, "texture 8 8 %s\n", texturePath)
 
-	rects, texts, skipped := 0, 0, 0
+	rects, texts, images, skipped := 0, 0, 0, 0
 	var glyphs []glyphQuad
 	for _, cmd := range list.Cmds {
 		switch cmd.Kind {
 		case "rect":
 			rects++
 			fmt.Fprintf(&builder, "rect %g %g %g %g %d %d %d %d\n",
+				cmd.X, cmd.Y, cmd.W, cmd.H, cmd.R, cmd.G, cmd.B, cmd.A)
+		case "image":
+			images++
+			fmt.Fprintf(&builder, "image %g %g %g %g %d %d %d %d\n",
 				cmd.X, cmd.Y, cmd.W, cmd.H, cmd.R, cmd.G, cmd.B, cmd.A)
 		case "text":
 			texts++
@@ -373,12 +427,12 @@ func writeDisplayList(t *testing.T, path, atlasPath string, atlas *fontAtlas, li
 			skipped++
 		}
 	}
-	if rects != 4 || texts != 1 || len(glyphs) != 4 {
-		t.Fatalf("display list produced %d rects, %d texts, %d glyphs; want 4, 1, 4 (skipped %d)",
-			rects, texts, len(glyphs), skipped)
+	if rects != 4 || texts != 1 || len(glyphs) != 4 || images != 1 {
+		t.Fatalf("display list produced %d rects, %d texts, %d glyphs, %d images; want 4, 1, 4, 1 (skipped %d)",
+			rects, texts, len(glyphs), images, skipped)
 	}
-	t.Logf("display list: %d rects, %d text runs -> %d glyph quads, %d other commands skipped",
-		rects, texts, len(glyphs), skipped)
+	t.Logf("display list: %d rects, %d text runs -> %d glyph quads, %d image(s), %d other commands skipped",
+		rects, texts, len(glyphs), images, skipped)
 
 	if err := os.WriteFile(path, []byte(builder.String()), 0o600); err != nil {
 		t.Fatalf("write display list: %v", err)
@@ -510,10 +564,11 @@ func findGlslang(t *testing.T) string {
 }
 
 type shaderSet struct {
-	vert     string
-	frag     string
-	textVert string
-	textFrag string
+	vert      string
+	frag      string
+	textVert  string
+	textFrag  string
+	imageFrag string
 }
 
 func compileShaders(t *testing.T, glslang string) shaderSet {
@@ -529,6 +584,7 @@ func compileShaders(t *testing.T, glslang string) shaderSet {
 		{name: "frag", source: shaderPath(t, "rect.frag"), output: filepath.Join(dir, "rect.frag.spv")},
 		{name: "textVert", source: shaderPath(t, "text.vert"), output: filepath.Join(dir, "text.vert.spv")},
 		{name: "textFrag", source: shaderPath(t, "text.frag"), output: filepath.Join(dir, "text.frag.spv")},
+		{name: "imageFrag", source: shaderPath(t, "image.frag"), output: filepath.Join(dir, "image.frag.spv")},
 	}
 
 	set := shaderSet{}
@@ -550,6 +606,8 @@ func compileShaders(t *testing.T, glslang string) shaderSet {
 			set.textVert = job.output
 		case "textFrag":
 			set.textFrag = job.output
+		case "imageFrag":
+			set.imageFrag = job.output
 		}
 	}
 	return set
