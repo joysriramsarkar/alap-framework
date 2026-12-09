@@ -1,73 +1,87 @@
-// Package uibridge translates a narrow, documented subset of the legacy Alap
+// Package uibridge translates a documented subset of legacy Alap
 // `component`/`build()` UI source into canonical NilLang source.
 //
 // This is a source-level bridge: it runs before the canonical frontend gate and
-// emits canonical `component` source. It is not the render-tree bridge in
-// `ui/bridge`, and it does not run the legacy Alap pipeline. It is slice 2 of
-// convergence: every construct it does not model is rejected with a named
-// diagnostic instead of being silently dropped.
+// emits canonical NilLang declarations. It is not the render-tree bridge in
+// `ui/bridge`, and it does not run the legacy Alap pipeline. Every construct it
+// does not model is either accepted with an explicit warning or rejected with a
+// named diagnostic instead of being silently dropped.
 //
-// # Why a bare component
+// # Accepted subset (slice 3)
 //
-// Canonical NilLang treats `component Name { ... }` as a complete top-level
-// program: the canonical frontend gate accepts `component C { state n: Int = 0;
-// render { return {"type": "Page"} } }` with no `app`/`main` wrapper. This
-// bridge therefore emits a single component and invents no wrapper. Event handlers are
-// hoisted to canonical `on <event>(payload) { ... }` blocks, and a Button hash
-// names the handler through its `"event"` field, matching canonical
-// `cmd/nil/render.go` and the declarative component examples.
-//
-// # Accepted subset (slice 2)
-//
-//   - exactly one `component Name { ... }`, with optional `@Component`
+//   - multiple top-level `component Name { ... }` declarations, with optional
+//     `@Component`; unused components are still emitted
 //   - `@Entry` as legacy entry metadata when TranslateOptions.AllowEntry is
 //     set: it is reported as a non-fatal SeverityWarning (CodeEntryMetadata)
-//     and is not emitted into canonical source, because canonical NilLang has
-//     no `@Entry` decorator. With the zero options Translate keeps refusing it
-//     with CodeEntryUnsupported so existing callers do not silently change
-//     behaviour.
-//   - `@State name: Type = value` fields; the legacy parser fallback that turns
-//     undecorated/unknown-decorated fields into state is honoured only for
-//     recognised state fields, and every other decorator is rejected
-//   - exactly one `build() { <single root widget> }`
-//   - widgets: Column, Row, Text, Button, Spacer, Divider, Image, Card
-//   - one positional string/number/concatenation/keyed-read expression for
-//     Text, Button and Image
+//     and is not emitted into canonical source. With the zero options Translate
+//     keeps refusing it with CodeEntryUnsupported so existing callers do not
+//     silently change behaviour.
+//   - `@State name: Type = value` fields
+//   - `prop name: Type` and `@Prop name: Type` fields (no initializer)
+//   - exactly one `build() { <single root widget> }` per component
+//   - widgets: Column, Row, Text, Button, Spacer, Divider, Image, Card and
+//     ScrollView. ScrollView is emitted as a `"type":"ScrollView"` hash: it is
+//     source-level translation only and canonical renderers may ignore it.
 //   - modifiers: fontSize, color, backgroundColor, padding, margin, width,
-//     height, bold, fontWeight, mapped to canonical hash props. Canonical
-//     hash literals accept arbitrary keys; cmd/nil/render.go reads the keys it
-//     knows and ignores unknown ones, so `margin` is emitted as a hash prop
-//     without inventing canonical grammar.
-//   - `onClick => { ... }` on Button only, hoisted to a component-level
-//     canonical `on` handler. Event bodies are re-rendered from the parsed AST
-//     so supported rewrites (below) apply inside them; `if`/`else` statements
-//     and let/const declarations are accepted.
-//   - POS expressions with a proven canonical equivalent:
-//     `value.toString()` becomes the canonical `str(value)` builtin and
-//     `value.length` becomes the canonical `len(value)` builtin. `+` is emitted
-//     as canonical `+`, which the canonical checker types as String whenever
-//     either operand is a String and the evaluator concatenates at run time.
+//     height, bold, fontWeight and borderRadius, mapped to canonical hash
+//     props. Canonical hash literals accept arbitrary keys, so the bridge does
+//     not invent canonical grammar for layout-only props.
+//   - `onClick => { ... }` on Button only. Event bodies are re-rendered from the
+//     parsed AST so the expression rewrites apply inside them; `if`/`else`,
+//     let/const declarations and field assignments are accepted.
+//   - positional child component calls such as `Header()` or `Greeting("x")`.
+//     Named arguments are refused (CodeNamedArgUnsupported).
+//   - `import { ... } from "<path>"` for the documented UI-only allowlist
+//     (`alap/web`, `alap/ui`, `alap/ui/widgets`, `alap/ui/modifiers`). These are
+//     dropped with a warning because canonical NilLang does not need the legacy
+//     widget import. Every other module path is refused.
+//   - canonical-compatible `struct` declarations, emitted with their name,
+//     fields and types.
+//   - top-level `fn` declarations whose bodies stay inside the statement and
+//     expression subset (no loops, async, generics, default/rest parameters or
+//     decorators).
+//   - POS expressions with a proven canonical equivalent: `value.toString()`
+//     becomes `str(value)`, `value.length` becomes `len(value)`, and
+//     `array.push(x)` becomes `array = push(array, x)` in statement position so
+//     the mutation still happens. `+` is emitted as canonical `+`.
+//   - legacy `crypto_uuid()` and `time_now()` become
+//     `native("crypto_uuid")` / `native("time_now")` with a warning. That keeps
+//     the host symbol rather than inventing a different value; a host that does
+//     not provide the native symbol is outside this source-level bridge.
 //
-// Anything else (props, props-like decorators, lifecycle methods, async
-// functions, nested roots, unsupported widgets, unknown modifiers, unsupported
-// methods/properties, complex arguments) yields a named diagnostic and a
-// non-nil error. The canonical gate is only called by CheckTranslated after
-// translation succeeds.
+// # Lowering strategy
 //
-// # Slice-2 limitations
+// A component with at least one state field becomes a canonical
+// `component Name { state ... render { return <tree>; } on ... }`. A stateless
+// component becomes a canonical `fn Name(<props>) -> Any { return <tree>; }`.
+// Props become ordinary parameters, which is the only way to express inputs
+// without canonical prop grammar. Build-tree event handlers in a function
+// component are emitted as top-level helper functions named
+// `<Component>_clickN`, and the tree's `"event"` field names that helper. This
+// is source-level preservation, not runtime event dispatch: canonical has no
+// prop grammar and no component-level handler for a function.
 //
-// This is not full POS or social-app convergence. It does not translate
-// imports, helper functions, entry-point app wiring, props, async/lifecycle
-// methods, loops, or arbitrary nested expressions. `.length` becomes
-// canonical `len`, which has type `Int`; assigning it directly to an `i32`
-// state still needs an explicit canonical conversion and is left to the
-// canonical gate to report. Those remain explicit refusals or gate failures so
-// a caller can widen the subset deliberately rather than discovering that a
-// construct was dropped.
+// A component that combines props with state cannot be represented without
+// canonical prop grammar and is refused (CodePropUnsupported). A prop with an
+// initializer is refused for the same reason: a function parameter cannot
+// carry a default. Child component usage is emitted as a canonical call
+// expression with positional arguments only.
+//
+// # Slice-3 limitations
+//
+// This is still not full POS, social or UI convergence. It does not translate
+// async/lifecycle methods, loops, arbitrary nested expressions, slots, keys,
+// disposal, or runtime event dispatch for function components. It does not
+// execute the emitted social program or claim that the social UI renders; the
+// evidence is that the social source translates and passes canonical
+// CheckSource with a lowered program. `.length` becomes canonical `len`, whose
+// type is `Int`; assigning it directly to a narrower state type is left to the
+// canonical gate. `.push` is rewritten only when its result is not used.
 package uibridge
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -98,6 +112,16 @@ const (
 	CodeTopLevelUnsupported  = "UI_BRIDGE_TOPLEVEL_UNSUPPORTED"
 	CodeDecoratorUnsupported = "UI_BRIDGE_DECORATOR_UNSUPPORTED"
 	CodeStateUnsupported     = "UI_BRIDGE_STATE_UNSUPPORTED"
+
+	// Slice-3 codes. CodePropUnsupported remains the stable code for a prop
+	// that cannot be represented (a prop with state, or a prop initializer).
+	CodeImportDropped        = "UI_BRIDGE_IMPORT_DROPPED"
+	CodeImportUnsupported    = "UI_BRIDGE_IMPORT_UNSUPPORTED"
+	CodeNamedArgUnsupported  = "UI_BRIDGE_NAMED_ARG_UNSUPPORTED"
+	CodeStructUnsupported    = "UI_BRIDGE_STRUCT_UNSUPPORTED"
+	CodeFunctionUnsupported  = "UI_BRIDGE_FUNCTION_UNSUPPORTED"
+	CodeBuiltinNativeRewrite = "UI_BRIDGE_BUILTIN_NATIVE_REWRITE"
+	CodeUnusedComponent      = "UI_BRIDGE_UNUSED_COMPONENT"
 )
 
 // Severity distinguishes a refusal from accepted-with-metadata information.
@@ -116,9 +140,9 @@ func (s Severity) String() string {
 	return "error"
 }
 
-// TranslateOptions selects optional slice-2 policies. The zero value is the
-// strict slice-1 behaviour, so adding options cannot change a caller that does
-// not opt in.
+// TranslateOptions selects optional translation policies. The zero value keeps
+// the strict `@Entry` refusal, so adding options cannot change a caller that
+// does not opt in.
 type TranslateOptions struct {
 	// AllowEntry accepts a legacy `@Entry` decorator as metadata. It is not
 	// emitted into canonical source; instead translation succeeds and records
@@ -163,16 +187,24 @@ func Translate(source, filename string) (string, []Diagnostic, error) {
 	return TranslateWithOptions(source, filename, TranslateOptions{})
 }
 
-// TranslateWithOptions is Translate with explicit slice-2 policies. On any
+// TranslateWithOptions is Translate with explicit policies. On any
 // error-severity refusal it returns an empty canonical source, the diagnostics
 // that explain the refusal, and a non-nil error. Warnings are returned with a
 // successful translation. It never returns partial output: a caller must not
 // feed a half-translated program to the canonical gate.
 func TranslateWithOptions(source, filename string, options TranslateOptions) (string, []Diagnostic, error) {
-	t := &translator{source: source, filename: filename, options: options}
+	t := &translator{
+		source:         source,
+		filename:       filename,
+		options:        options,
+		structs:        make(map[string]*ast.StructDecl),
+		structNames:    make(map[string]bool),
+		componentNames: make(map[string]bool),
+		structured:     make(map[string]bool),
+	}
 
 	if strings.TrimSpace(source) == "" {
-		t.add(CodeComponentMissing, "empty source: expected a single `component Name { ... }` declaration", lexer.Position{Filename: filename, Line: 1, Column: 1})
+		t.add(CodeComponentMissing, "empty source: expected at least one `component Name { ... }` declaration", lexer.Position{Filename: filename, Line: 1, Column: 1})
 		return "", t.diagnostics, t.err()
 	}
 
@@ -187,13 +219,14 @@ func TranslateWithOptions(source, filename string, options TranslateOptions) (st
 
 	// Structural pre-scan catches refusals the legacy parser would otherwise
 	// turn into a generic parse error (multiple build roots, decorators that the
-	// parser silently reclassifies as state, bare `prop`).
-	scan := scanComponent(tokens)
-	if scan != nil {
+	// parser silently reclassifies as state, bare `prop`, named UI arguments).
+	scans := scanComponents(tokens)
+	for _, scan := range scans {
 		t.checkScan(scan)
-		if t.failed() {
-			return "", t.diagnostics, t.err()
-		}
+	}
+	t.checkNamedUIArguments(tokens, scans)
+	if t.failed() {
+		return "", t.diagnostics, t.err()
 	}
 
 	p := parser.New(filename, tokens)
@@ -206,77 +239,98 @@ func TranslateWithOptions(source, filename string, options TranslateOptions) (st
 	}
 
 	var components []*ast.ComponentDecl
+	var functions []*ast.FunctionDecl
 	for _, stmt := range program.Statements {
-		if component, ok := stmt.(*ast.ComponentDecl); ok {
-			components = append(components, component)
-			continue
-		}
-		t.add(CodeTopLevelUnsupported,
-			fmt.Sprintf("top-level %T is not supported in slice 2; only a single component declaration is translated", stmt),
-			stmt.NodePos())
-	}
-	if len(components) == 0 {
-		t.add(CodeComponentMissing, "expected a single `component Name { ... }` declaration", lexer.Position{Filename: filename, Line: 1, Column: 1})
-	}
-	if len(components) > 1 {
-		t.add(CodeMultipleComponents, "slice 2 translates exactly one component declaration", components[1].Pos)
-	}
-	if t.failed() {
-		return "", t.diagnostics, t.err()
-	}
-
-	component := components[0]
-	if component.IsEntry {
-		if t.options.AllowEntry {
-			t.warn(CodeEntryMetadata, "@Entry is accepted as legacy entry metadata; it has no canonical NilLang equivalent and is not emitted into the translated component", component.Pos)
-		} else {
-			t.add(CodeEntryUnsupported, "@Entry components are not supported by default; pass TranslateOptions{AllowEntry: true} to treat @Entry as metadata, or choose an entry point separately", component.Pos)
-		}
-	}
-	if len(component.PropFields) > 0 {
-		t.add(CodePropUnsupported, "@Prop/prop fields are not supported in slice 2", component.PropFields[0].Pos)
-	}
-	if len(component.Lifecycle) > 0 {
-		t.add(CodeLifecycleUnsupported, "lifecycle and function members are not supported inside a component in slice 2", component.Lifecycle[0].Pos)
-	}
-	if len(component.Methods) > 0 {
-		t.add(CodeLifecycleUnsupported, "component methods are not supported in slice 2", component.Methods[0].Pos)
-	}
-	if component.BuildBody == nil {
-		t.add(CodeBuildSignature, "component must declare exactly one build() block with a single root widget", component.Pos)
-	}
-	if t.failed() {
-		return "", t.diagnostics, t.err()
-	}
-
-	states := make([]stateDef, 0, len(component.StateFields))
-	for _, field := range component.StateFields {
-		typ, ok := typeText(field.Type)
-		if !ok {
-			t.add(CodeStateUnsupported, fmt.Sprintf("state %q uses a type annotation that slice 2 cannot translate", field.Name), field.Pos)
-			continue
-		}
-		init := ""
-		if field.Init != nil {
-			value, ok := t.emitExpression(field.Init)
-			if !ok {
-				t.add(CodeStateUnsupported, fmt.Sprintf("state %q has an initializer that slice 2 cannot translate", field.Name), field.Pos)
+		switch stmt := stmt.(type) {
+		case *ast.ComponentDecl:
+			components = append(components, stmt)
+			t.componentNames[stmt.Name] = true
+		case *ast.FunctionDecl:
+			functions = append(functions, stmt)
+		case *ast.StructDecl:
+			if err := t.collectStruct(stmt); err != nil {
+				// collectStruct has already emitted the named diagnostic.
 				continue
 			}
-			init = value
+		case *ast.ImportDecl:
+			t.checkImport(stmt)
+		default:
+			t.add(CodeTopLevelUnsupported,
+				fmt.Sprintf("top-level %T is not supported by the UI bridge", stmt),
+				stmt.NodePos())
 		}
-		states = append(states, stateDef{name: field.Name, typ: typ, init: init})
+	}
+	if len(components) == 0 {
+		t.add(CodeComponentMissing, "expected at least one `component Name { ... }` declaration", lexer.Position{Filename: filename, Line: 1, Column: 1})
 	}
 	if t.failed() {
 		return "", t.diagnostics, t.err()
 	}
 
-	root, ok := t.emitNode(component.BuildBody)
-	if !ok || t.failed() {
+	// Validate every component before emitting anything. This keeps the
+	// all-or-nothing contract: a refusal never returns a partly translated file.
+	scansByName := make(map[string]*scannedComponent, len(scans))
+	for _, scan := range scans {
+		scansByName[scan.name] = scan
+	}
+	plans := make([]*componentPlan, 0, len(components))
+	for _, component := range components {
+		plan, ok := t.planComponent(component, scansByName[component.Name])
+		if !ok {
+			continue
+		}
+		plans = append(plans, plan)
+	}
+	t.warnUnusedComponents(components)
+	if t.failed() {
 		return "", t.diagnostics, t.err()
 	}
 
-	return t.renderComponent(component.Name, states, root, t.events), t.diagnostics, nil
+	// Functions are validated before emission too, so a bad function body cannot
+	// leave structs/components half written.
+	for _, fn := range functions {
+		if !t.validateFunction(fn) {
+			continue
+		}
+	}
+	if t.failed() {
+		return "", t.diagnostics, t.err()
+	}
+
+	plansByName := make(map[string]*componentPlan, len(plans))
+	for _, plan := range plans {
+		plansByName[plan.name] = plan
+	}
+
+	var chunks []string
+	for _, stmt := range program.Statements {
+		switch stmt := stmt.(type) {
+		case *ast.ImportDecl:
+			// Accepted UI import: dropped with a warning during checkImport.
+			continue
+		case *ast.StructDecl:
+			if chunk, ok := t.renderStruct(stmt); ok {
+				chunks = append(chunks, chunk)
+			}
+		case *ast.FunctionDecl:
+			if chunk, ok := t.renderFunction(stmt); ok {
+				chunks = append(chunks, chunk)
+			}
+		case *ast.ComponentDecl:
+			plan := plansByName[stmt.Name]
+			if plan == nil {
+				continue
+			}
+			if chunk, ok := t.renderComponentPlan(plan); ok {
+				chunks = append(chunks, chunk)
+			}
+		}
+	}
+	if t.failed() {
+		return "", t.diagnostics, t.err()
+	}
+
+	return strings.Join(chunks, "\n"), t.diagnostics, nil
 }
 
 // CheckTranslated translates legacy source and, only if translation succeeds,
@@ -307,6 +361,16 @@ type translator struct {
 
 	diagnostics []Diagnostic
 	events      []eventDef
+
+	structs        map[string]*ast.StructDecl
+	structNames    map[string]bool
+	componentNames map[string]bool
+	structured     map[string]bool
+
+	eventPrefix         string
+	statementCode       string
+	currentReturnStruct string
+	emptyCounter        int
 }
 
 type stateDef struct {
@@ -315,9 +379,23 @@ type stateDef struct {
 	init string
 }
 
+type propDef struct {
+	name string
+	typ  string
+	pos  lexer.Position
+}
+
 type eventDef struct {
 	name string
 	body string
+}
+
+type componentPlan struct {
+	name    string
+	isEntry bool
+	props   []propDef
+	states  []stateDef
+	decl    *ast.ComponentDecl
 }
 
 func (t *translator) add(code, message string, pos lexer.Position) {
@@ -418,6 +496,11 @@ type scannedDecorator struct {
 	pos  lexer.Position
 }
 
+type scannedProp struct {
+	name string
+	pos  lexer.Position
+}
+
 type scannedComponent struct {
 	name             string
 	namePos          lexer.Position
@@ -426,12 +509,17 @@ type scannedComponent struct {
 	prefixDecorators []scannedDecorator
 	decorators       []scannedDecorator
 	propPos          *lexer.Position
+	props            []scannedProp
 	builds           []scannedBlock
 	buildSigPos      *lexer.Position
 	rootPositions    []lexer.Position
 }
 
-func scanComponent(tokens []lexer.Token) *scannedComponent {
+// scanComponents returns every top-level component in source order. The legacy
+// parser keeps only the first component's build tree when several are present,
+// so the pre-scan is also what makes multiple components a supported input.
+func scanComponents(tokens []lexer.Token) []*scannedComponent {
+	var components []*scannedComponent
 	for i := 0; i+2 < len(tokens); i++ {
 		if tokens[i].Type != lexer.TOKEN_COMPONENT || tokens[i+1].Type != lexer.TOKEN_IDENT || tokens[i+2].Type != lexer.TOKEN_LBRACE {
 			continue
@@ -467,6 +555,9 @@ func scanComponent(tokens []lexer.Token) *scannedComponent {
 					if sc.propPos == nil {
 						sc.propPos = &pos
 					}
+					if j+1 < len(tokens) && tokens[j+1].Type == lexer.TOKEN_IDENT {
+						sc.props = append(sc.props, scannedProp{name: tokens[j+1].Literal, pos: tokens[j+1].Pos})
+					}
 				}
 			case lexer.TOKEN_BUILD:
 				if j+3 < len(tokens) && tokens[j+1].Type == lexer.TOKEN_LPAREN && tokens[j+2].Type == lexer.TOKEN_RPAREN && tokens[j+3].Type == lexer.TOKEN_LBRACE {
@@ -481,42 +572,109 @@ func scanComponent(tokens []lexer.Token) *scannedComponent {
 			}
 		}
 		if closeIndex < 0 {
-			return nil
+			break
 		}
 		sc.bodyClose = closeIndex
 		if len(sc.builds) > 0 && sc.builds[0].close > sc.builds[0].open {
 			sc.rootPositions = countRoots(tokens, sc.builds[0].open, sc.builds[0].close)
 		}
-		return sc
+		components = append(components, sc)
+		i = closeIndex
 	}
-	return nil
+	return components
 }
 
-// collectPrefixDecorators finds decorators that precede the component keyword at
-// top level. The legacy parser keeps only @Entry from this list, so an unknown
-// declaration decorator would otherwise disappear without a diagnostic.
+// collectPrefixDecorators finds the contiguous decorators immediately before the
+// component keyword. Scanning backwards is what keeps a previous component's
+// @Entry from being attributed to the next component.
 func collectPrefixDecorators(tokens []lexer.Token, limit int) []scannedDecorator {
 	var decorators []scannedDecorator
-	depth := 0
-	for i := 0; i < limit; i++ {
+	for j := limit - 1; j >= 1; j -= 2 {
+		if tokens[j].Type != lexer.TOKEN_IDENT || tokens[j-1].Type != lexer.TOKEN_AT {
+			break
+		}
+		decorators = append([]scannedDecorator{{name: tokens[j].Literal, pos: tokens[j].Pos}}, decorators...)
+	}
+	return decorators
+}
+
+// checkNamedUIArguments refuses `Name(label: value)` inside a build tree. The
+// legacy parser only understands positional widget arguments, so a named
+// argument otherwise surfaces as a generic parse error or is silently skipped.
+func (t *translator) checkNamedUIArguments(tokens []lexer.Token, scans []*scannedComponent) {
+	for _, sc := range scans {
+		for _, build := range sc.builds {
+			t.scanNamedArguments(tokens, build.open, build.close)
+		}
+	}
+}
+
+func (t *translator) scanNamedArguments(tokens []lexer.Token, open, close int) {
+	if open < 0 || close <= open {
+		return
+	}
+	for i := open + 1; i < close; i++ {
+		if tokens[i].Type != lexer.TOKEN_LPAREN {
+			continue
+		}
+		if i == 0 || tokens[i-1].Type != lexer.TOKEN_IDENT {
+			continue
+		}
+		t.scanCallArguments(tokens, i+1, matchingParen(tokens, i))
+	}
+}
+
+func (t *translator) scanCallArguments(tokens []lexer.Token, start, close int) {
+	if close <= start {
+		return
+	}
+	braceDepth := 0
+	parenDepth := 0
+	for i := start; i < close; i++ {
 		switch tokens[i].Type {
 		case lexer.TOKEN_LBRACE:
-			depth++
+			braceDepth++
 			continue
 		case lexer.TOKEN_RBRACE:
-			if depth > 0 {
-				depth--
+			if braceDepth > 0 {
+				braceDepth--
+			}
+			continue
+		case lexer.TOKEN_LPAREN:
+			parenDepth++
+			continue
+		case lexer.TOKEN_RPAREN:
+			if parenDepth > 0 {
+				parenDepth--
 			}
 			continue
 		}
-		if depth != 0 || tokens[i].Type != lexer.TOKEN_AT {
+		if braceDepth != 0 || parenDepth != 0 || tokens[i].Type != lexer.TOKEN_IDENT {
 			continue
 		}
-		if i+1 < limit {
-			decorators = append(decorators, scannedDecorator{name: tokens[i+1].Literal, pos: tokens[i+1].Pos})
+		if i+1 < close && tokens[i+1].Type == lexer.TOKEN_COLON {
+			t.add(CodeNamedArgUnsupported, fmt.Sprintf("named UI argument %q is not supported; pass widget and component arguments positionally", tokens[i].Literal), tokens[i].Pos)
 		}
 	}
-	return decorators
+}
+
+func matchingParen(tokens []lexer.Token, open int) int {
+	if open < 0 || open >= len(tokens) || tokens[open].Type != lexer.TOKEN_LPAREN {
+		return -1
+	}
+	depth := 0
+	for i := open; i < len(tokens); i++ {
+		switch tokens[i].Type {
+		case lexer.TOKEN_LPAREN:
+			depth++
+		case lexer.TOKEN_RPAREN:
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 func matchingBrace(tokens []lexer.Token, open int) int {
@@ -589,23 +747,18 @@ func (t *translator) checkScan(sc *scannedComponent) {
 		case "component", "entry":
 			// @Component is inert; @Entry is reported from the parsed AST.
 		default:
-			t.add(CodeDecoratorUnsupported, fmt.Sprintf("decorator @%s on the component declaration is not supported in slice 2", decorator.name), decorator.pos)
+			t.add(CodeDecoratorUnsupported, fmt.Sprintf("decorator @%s on the component declaration is not supported", decorator.name), decorator.pos)
 		}
 	}
 	for _, decorator := range sc.decorators {
 		switch strings.ToLower(decorator.name) {
-		case "state":
-			// Supported field decorator.
-		case "prop":
-			t.add(CodePropUnsupported, "@Prop fields are not supported in slice 2", decorator.pos)
+		case "state", "prop":
+			// Supported field decorators.
 		case "entry":
-			t.add(CodeEntryUnsupported, "@Entry components are not supported in slice 2", decorator.pos)
+			t.add(CodeEntryUnsupported, "@Entry is only supported on the component declaration", decorator.pos)
 		default:
-			t.add(CodeDecoratorUnsupported, fmt.Sprintf("decorator @%s is not supported in slice 2", decorator.name), decorator.pos)
+			t.add(CodeDecoratorUnsupported, fmt.Sprintf("decorator @%s is not supported", decorator.name), decorator.pos)
 		}
-	}
-	if sc.propPos != nil {
-		t.add(CodePropUnsupported, "prop fields are not supported in slice 2", *sc.propPos)
 	}
 	if sc.buildSigPos != nil {
 		t.add(CodeBuildSignature, "build must be written as `build() { ... }`", *sc.buildSigPos)
@@ -625,15 +778,344 @@ func (t *translator) checkScan(sc *scannedComponent) {
 	}
 }
 
+// ─── top-level declarations and component plans ───────────────────────────────
+
+// uiImportAllowlist is deliberately exact rather than prefix-based. Dropping an
+// import is only safe for a module whose names are legacy UI vocabulary and
+// whose runtime meaning canonical NilLang does not need to import.
+var uiImportAllowlist = map[string]bool{
+	"alap/web":          true,
+	"alap/ui":           true,
+	"alap/ui/widgets":   true,
+	"alap/ui/modifiers": true,
+}
+
+func (t *translator) checkImport(decl *ast.ImportDecl) {
+	if uiImportAllowlist[decl.From] {
+		t.warn(CodeImportDropped, fmt.Sprintf("UI-only import from %q is dropped; canonical NilLang does not need the legacy widget import", decl.From), decl.Pos)
+		return
+	}
+	t.add(CodeImportUnsupported, fmt.Sprintf("import from %q is not a UI-only module; only %s are dropped", decl.From, importAllowlistText()), decl.Pos)
+}
+
+func importAllowlistText() string {
+	paths := make([]string, 0, len(uiImportAllowlist))
+	for path := range uiImportAllowlist {
+		paths = append(paths, strconv.Quote(path))
+	}
+	sort.Strings(paths)
+	return strings.Join(paths, ", ")
+}
+
+func (t *translator) collectStruct(decl *ast.StructDecl) error {
+	if len(decl.Decorators) > 0 {
+		t.add(CodeDecoratorUnsupported, fmt.Sprintf("decorator @%s on struct %s is not supported", decl.Decorators[0].Name, decl.Name), decl.Decorators[0].Pos)
+		return fmt.Errorf("unsupported struct decorator")
+	}
+	if len(decl.TypeParams) > 0 {
+		t.add(CodeStructUnsupported, fmt.Sprintf("generic struct %s is not supported", decl.Name), decl.Pos)
+		return fmt.Errorf("unsupported generic struct")
+	}
+	for _, field := range decl.Fields {
+		if field.Optional {
+			t.add(CodeStructUnsupported, fmt.Sprintf("optional field %q in struct %s is not supported", field.Name, decl.Name), field.Pos)
+			return fmt.Errorf("unsupported optional struct field")
+		}
+		if _, ok := typeText(field.Type); !ok {
+			t.add(CodeStructUnsupported, fmt.Sprintf("field %q in struct %s uses a type the bridge cannot translate", field.Name, decl.Name), field.Pos)
+			return fmt.Errorf("unsupported struct field type")
+		}
+	}
+	t.structs[decl.Name] = decl
+	t.structNames[decl.Name] = true
+	return nil
+}
+
+func (t *translator) renderStruct(decl *ast.StructDecl) (string, bool) {
+	if decl == nil {
+		return "", false
+	}
+	var builder strings.Builder
+	builder.WriteString("struct ")
+	builder.WriteString(decl.Name)
+	builder.WriteString(" {\n")
+	for _, field := range decl.Fields {
+		typ, ok := typeText(field.Type)
+		if !ok {
+			return "", false
+		}
+		builder.WriteString("  ")
+		builder.WriteString(field.Name)
+		builder.WriteString(": ")
+		builder.WriteString(typ)
+		builder.WriteString(",\n")
+	}
+	builder.WriteString("}\n")
+	return builder.String(), true
+}
+
+func (t *translator) planComponent(component *ast.ComponentDecl, scan *scannedComponent) (*componentPlan, bool) {
+	if component.IsEntry {
+		if t.options.AllowEntry {
+			t.warn(CodeEntryMetadata, "@Entry is accepted as legacy entry metadata; it has no canonical NilLang equivalent and is not emitted", component.Pos)
+		} else {
+			t.add(CodeEntryUnsupported, "@Entry components are not supported by default; pass TranslateOptions{AllowEntry: true} to treat @Entry as metadata, or choose an entry point separately", component.Pos)
+		}
+	}
+	if len(component.Lifecycle) > 0 {
+		t.add(CodeLifecycleUnsupported, "lifecycle and function members are not supported inside a component", component.Lifecycle[0].Pos)
+	}
+	if len(component.Methods) > 0 {
+		t.add(CodeLifecycleUnsupported, "component methods are not supported", component.Methods[0].Pos)
+	}
+	if component.BuildBody == nil {
+		t.add(CodeBuildSignature, "component must declare exactly one build() block with a single root widget", component.Pos)
+	}
+
+	plan := &componentPlan{name: component.Name, isEntry: component.IsEntry, decl: component}
+
+	propFields := make(map[string]*ast.UIPropField)
+	for _, field := range component.PropFields {
+		propFields[field.Name] = field
+	}
+	propPositions := make(map[string]lexer.Position)
+	for _, prop := range scanProps(scan) {
+		propPositions[prop.name] = prop.pos
+	}
+	stateFields := make([]*ast.UIStateField, 0, len(component.StateFields))
+	for _, field := range component.StateFields {
+		if _, isProp := propPositions[field.Name]; isProp {
+			continue
+		}
+		stateFields = append(stateFields, field)
+	}
+
+	// @Prop fields are already separated by the parser; bare `prop name: T`
+	// fields are reclassified by the legacy parser as state, so move them back
+	// using the token scan's positions.
+	for _, prop := range scanProps(scan) {
+		if field, ok := propFields[prop.name]; ok {
+			plan.props = append(plan.props, t.makePropDef(prop.name, field.Type, field.Init, field.Pos))
+			delete(propFields, prop.name)
+			continue
+		}
+		var matched *ast.UIStateField
+		for _, field := range component.StateFields {
+			if field.Name == prop.name {
+				matched = field
+				break
+			}
+		}
+		if matched != nil {
+			plan.props = append(plan.props, t.makePropDef(matched.Name, matched.Type, matched.Init, matched.Pos))
+		} else {
+			plan.props = append(plan.props, t.makePropDef(prop.name, nil, nil, prop.pos))
+		}
+	}
+	for _, field := range propFields {
+		plan.props = append(plan.props, t.makePropDef(field.Name, field.Type, field.Init, field.Pos))
+	}
+	sort.SliceStable(plan.props, func(i, j int) bool {
+		if plan.props[i].pos.Line != plan.props[j].pos.Line {
+			return plan.props[i].pos.Line < plan.props[j].pos.Line
+		}
+		return plan.props[i].pos.Column < plan.props[j].pos.Column
+	})
+
+	if len(plan.props) > 0 && len(stateFields) > 0 {
+		t.add(CodePropUnsupported, fmt.Sprintf("component %s combines props with @State fields; canonical NilLang has no prop grammar, so this cannot be represented without dropping one side", component.Name), plan.props[0].pos)
+	}
+	for _, field := range stateFields {
+		typ, ok := typeText(field.Type)
+		if !ok {
+			t.add(CodeStateUnsupported, fmt.Sprintf("state %q uses a type annotation the bridge cannot translate", field.Name), field.Pos)
+			continue
+		}
+		plan.states = append(plan.states, stateDef{name: field.Name, typ: typ})
+	}
+	if t.failed() {
+		return nil, false
+	}
+
+	// State initializers are translated once, with state/prop names available for
+	// member reads. The build tree is translated later, in source order.
+	savedStructured := t.structured
+	t.structured = make(map[string]bool)
+	for _, prop := range plan.props {
+		if t.structNames[prop.typ] {
+			t.structured[prop.name] = true
+		}
+	}
+	for _, state := range plan.states {
+		if t.structNames[state.typ] {
+			t.structured[state.name] = true
+		}
+	}
+	for i, field := range stateFields {
+		if field.Init == nil || i >= len(plan.states) {
+			continue
+		}
+		value, ok := t.emitExpression(field.Init)
+		if !ok {
+			t.add(CodeStateUnsupported, fmt.Sprintf("state %q has an initializer the bridge cannot translate", field.Name), field.Pos)
+			continue
+		}
+		plan.states[i].init = value
+	}
+	t.structured = savedStructured
+	if t.failed() {
+		return nil, false
+	}
+	return plan, true
+}
+
+func scanProps(scan *scannedComponent) []scannedProp {
+	if scan == nil {
+		return nil
+	}
+	return scan.props
+}
+
+func (t *translator) makePropDef(name string, annotation *ast.TypeAnnotation, init ast.Expression, pos lexer.Position) propDef {
+	prop := propDef{name: name, pos: pos}
+	if init != nil {
+		t.add(CodePropUnsupported, fmt.Sprintf("prop %q has an initializer; canonical function parameters cannot carry a default, so the prop is refused instead of dropping the default", name), pos)
+	}
+	typ, ok := typeText(annotation)
+	if !ok {
+		t.add(CodePropUnsupported, fmt.Sprintf("prop %q uses a type annotation the bridge cannot translate", name), pos)
+	} else {
+		prop.typ = typ
+	}
+	return prop
+}
+
+func (t *translator) warnUnusedComponents(components []*ast.ComponentDecl) {
+	if len(components) < 2 {
+		return
+	}
+	used := make(map[string]bool)
+	var walk func(node *ast.UINode)
+	walk = func(node *ast.UINode) {
+		if node == nil {
+			return
+		}
+		if t.componentNames[node.Widget] {
+			used[node.Widget] = true
+		}
+		for _, child := range node.Children {
+			walk(child)
+		}
+	}
+	for _, component := range components {
+		walk(component.BuildBody)
+	}
+	for _, component := range components {
+		if component.IsEntry || used[component.Name] {
+			continue
+		}
+		t.warn(CodeUnusedComponent, fmt.Sprintf("component %s is not used by another component; it is still emitted so it is not silently dropped", component.Name), component.Pos)
+	}
+}
+
+func (t *translator) validateFunction(fn *ast.FunctionDecl) bool {
+	if len(fn.Decorators) > 0 {
+		t.add(CodeDecoratorUnsupported, fmt.Sprintf("decorator @%s on function %s is not supported", fn.Decorators[0].Name, fn.Name), fn.Decorators[0].Pos)
+		return false
+	}
+	if fn.Async {
+		t.add(CodeFunctionUnsupported, fmt.Sprintf("async function %s is not supported", fn.Name), fn.Pos)
+		return false
+	}
+	if len(fn.TypeParams) > 0 {
+		t.add(CodeFunctionUnsupported, fmt.Sprintf("generic function %s is not supported", fn.Name), fn.Pos)
+		return false
+	}
+	if fn.Body == nil {
+		t.add(CodeFunctionUnsupported, fmt.Sprintf("function %s has no body", fn.Name), fn.Pos)
+		return false
+	}
+	for _, param := range fn.Params {
+		if param.Rest || param.Optional || param.DefaultValue != nil {
+			t.add(CodeFunctionUnsupported, fmt.Sprintf("parameter %q of function %s has a rest/optional/default form the bridge cannot translate", param.Name, fn.Name), param.Pos)
+			return false
+		}
+		if _, ok := typeText(param.Type); !ok {
+			t.add(CodeFunctionUnsupported, fmt.Sprintf("parameter %q of function %s uses a type the bridge cannot translate", param.Name, fn.Name), param.Pos)
+			return false
+		}
+	}
+	if _, ok := typeText(fn.ReturnType); !ok {
+		t.add(CodeFunctionUnsupported, fmt.Sprintf("return type of function %s cannot be translated", fn.Name), fn.Pos)
+		return false
+	}
+	return true
+}
+
+func (t *translator) renderFunction(fn *ast.FunctionDecl) (string, bool) {
+	if fn == nil || !t.validateFunction(fn) {
+		return "", false
+	}
+	savedStructured := t.structured
+	savedCode := t.statementCode
+	savedReturn := t.currentReturnStruct
+	t.structured = make(map[string]bool)
+	t.statementCode = CodeFunctionUnsupported
+	t.currentReturnStruct = ""
+	if typ, ok := typeText(fn.ReturnType); ok && t.structNames[typ] {
+		t.currentReturnStruct = typ
+	}
+	params := make([]string, 0, len(fn.Params))
+	for _, param := range fn.Params {
+		typ, _ := typeText(param.Type)
+		rendered := param.Name
+		if typ != "" {
+			rendered += ": " + typ
+		}
+		if t.structNames[typ] {
+			t.structured[param.Name] = true
+		}
+		params = append(params, rendered)
+	}
+	lines, ok := t.emitStatements(fn.Body.Body, 1)
+	t.structured = savedStructured
+	t.statementCode = savedCode
+	t.currentReturnStruct = savedReturn
+	if !ok {
+		return "", false
+	}
+
+	var builder strings.Builder
+	builder.WriteString("fn ")
+	builder.WriteString(fn.Name)
+	builder.WriteString("(")
+	builder.WriteString(strings.Join(params, ", "))
+	builder.WriteString(")")
+	if ret, ok := typeText(fn.ReturnType); ok && ret != "" {
+		builder.WriteString(" -> ")
+		builder.WriteString(ret)
+	}
+	builder.WriteString(" {\n")
+	for _, line := range lines {
+		builder.WriteString(line)
+		builder.WriteString("\n")
+	}
+	builder.WriteString("}\n")
+	return builder.String(), true
+}
+
 // ─── widget translation ───────────────────────────────────────────────────────
 
 func (t *translator) emitNode(node *ast.UINode) (string, bool) {
 	if node == nil {
 		return "", false
 	}
+	if t.componentNames[node.Widget] {
+		return t.emitComponentCall(node)
+	}
 	widget, ok := canonicalWidget(node.Widget)
 	if !ok {
-		t.add(CodeWidgetUnsupported, fmt.Sprintf("widget %q is not supported in slice 2", node.Widget), node.Pos)
+		t.add(CodeWidgetUnsupported, fmt.Sprintf("widget %q is not supported by the UI bridge", node.Widget), node.Pos)
 		return "", false
 	}
 
@@ -641,18 +1123,18 @@ func (t *translator) emitNode(node *ast.UINode) (string, bool) {
 	switch widget {
 	case "Text", "Button", "Image":
 		if len(node.Args) != 1 {
-			t.add(CodeArgUnsupported, fmt.Sprintf("%s requires exactly one positional string/number expression in slice 2", widget), node.Pos)
+			t.add(CodeArgUnsupported, fmt.Sprintf("%s requires exactly one positional string/number expression", widget), node.Pos)
 			return "", false
 		}
 		value, ok := t.emitExpression(node.Args[0])
 		if !ok {
-			t.add(CodeArgUnsupported, fmt.Sprintf("%s argument is not a supported string/number expression in slice 2", widget), node.Args[0].NodePos())
+			t.add(CodeArgUnsupported, fmt.Sprintf("%s argument is not a supported string/number expression", widget), node.Args[0].NodePos())
 			return "", false
 		}
 		positional = value
 	default:
 		if len(node.Args) != 0 {
-			t.add(CodeArgUnsupported, fmt.Sprintf("%s does not accept positional arguments in slice 2", widget), node.Pos)
+			t.add(CodeArgUnsupported, fmt.Sprintf("%s does not accept positional arguments", widget), node.Pos)
 			return "", false
 		}
 	}
@@ -678,23 +1160,23 @@ func (t *translator) emitNode(node *ast.UINode) (string, bool) {
 	eventName := ""
 	if len(node.EventHandlers) > 0 {
 		if widget != "Button" {
-			t.add(CodeEventUnsupported, "events are only supported on Button in slice 2", node.Pos)
+			t.add(CodeEventUnsupported, "events are only supported on Button", node.Pos)
 			return "", false
 		}
 		if len(node.EventHandlers) > 1 {
-			t.add(CodeEventUnsupported, "Button accepts exactly one onClick handler in slice 2", node.Pos)
+			t.add(CodeEventUnsupported, "Button accepts exactly one onClick handler", node.Pos)
 			return "", false
 		}
 		event := node.EventHandlers[0]
 		if event.Name != "onClick" {
-			t.add(CodeEventUnsupported, fmt.Sprintf("event %q is not supported in slice 2; only onClick is translated", event.Name), node.Pos)
+			t.add(CodeEventUnsupported, fmt.Sprintf("event %q is not supported; only onClick is translated", event.Name), node.Pos)
 			return "", false
 		}
 		body, ok := t.eventBody(event.Handler, node.Pos)
 		if !ok {
 			return "", false
 		}
-		eventName = fmt.Sprintf("click%d", len(t.events))
+		eventName = fmt.Sprintf("%sclick%d", t.eventPrefix, len(t.events))
 		t.events = append(t.events, eventDef{name: eventName, body: body})
 	}
 
@@ -717,9 +1199,37 @@ func (t *translator) emitNode(node *ast.UINode) (string, bool) {
 	return "{" + strings.Join(parts, ",") + "}", true
 }
 
+// emitComponentCall lowers a child component use to a canonical call
+// expression. Positional arguments only: canonical has no named-argument form
+// for a call and the legacy parser does not retain names anyway.
+func (t *translator) emitComponentCall(node *ast.UINode) (string, bool) {
+	if len(node.Modifiers) > 0 {
+		t.add(CodeModifierUnsupported, fmt.Sprintf("modifiers on child component call %s are not supported; apply them inside the child", node.Widget), node.Pos)
+		return "", false
+	}
+	if len(node.EventHandlers) > 0 {
+		t.add(CodeEventUnsupported, fmt.Sprintf("events on child component call %s are not supported", node.Widget), node.Pos)
+		return "", false
+	}
+	if len(node.Children) > 0 {
+		t.add(CodeArgUnsupported, fmt.Sprintf("child component call %s cannot contain child widgets in this bridge", node.Widget), node.Pos)
+		return "", false
+	}
+	args := make([]string, 0, len(node.Args))
+	for _, arg := range node.Args {
+		value, ok := t.emitExpression(arg)
+		if !ok {
+			t.add(CodeArgUnsupported, fmt.Sprintf("argument to child component %s is not translatable", node.Widget), arg.NodePos())
+			return "", false
+		}
+		args = append(args, value)
+	}
+	return node.Widget + "(" + strings.Join(args, ", ") + ")", true
+}
+
 func canonicalWidget(name string) (string, bool) {
 	switch name {
-	case "Column", "Row", "Text", "Button", "Spacer", "Divider", "Image", "Card":
+	case "Column", "Row", "Text", "Button", "Spacer", "Divider", "Image", "Card", "ScrollView":
 		return name, true
 	}
 	return "", false
@@ -731,7 +1241,7 @@ func (t *translator) emitModifier(modifier *ast.UIModifier, owner lexer.Position
 
 	requireOne := func() (ast.Expression, bool) {
 		if len(args) != 1 {
-			t.add(CodeModifierUnsupported, fmt.Sprintf("modifier %s requires exactly one argument in slice 2", name), owner)
+			t.add(CodeModifierUnsupported, fmt.Sprintf("modifier %s requires exactly one argument in slice 3", name), owner)
 			return nil, false
 		}
 		return args[0], true
@@ -745,7 +1255,7 @@ func (t *translator) emitModifier(modifier *ast.UIModifier, owner lexer.Position
 		}
 		expr, ok := t.emitExpression(arg)
 		if !ok || !isNumberExpression(arg) {
-			t.add(CodeModifierUnsupported, "fontSize expects a numeric literal in slice 2", arg.NodePos())
+			t.add(CodeModifierUnsupported, "fontSize expects a numeric literal in slice 3", arg.NodePos())
 			return "", "", false
 		}
 		return "fontSize", expr, true
@@ -756,7 +1266,7 @@ func (t *translator) emitModifier(modifier *ast.UIModifier, owner lexer.Position
 		}
 		expr, ok := t.emitExpression(arg)
 		if !ok || !isStringExpression(arg) {
-			t.add(CodeModifierUnsupported, fmt.Sprintf("%s expects a string literal in slice 2", name), arg.NodePos())
+			t.add(CodeModifierUnsupported, fmt.Sprintf("%s expects a string literal in slice 3", name), arg.NodePos())
 			return "", "", false
 		}
 		return name, expr, true
@@ -770,13 +1280,13 @@ func (t *translator) emitModifier(modifier *ast.UIModifier, owner lexer.Position
 		}
 		if !isNumberExpression(arg) {
 			if _, isObject := arg.(*ast.ObjectLiteral); !isObject {
-				t.add(CodeModifierUnsupported, fmt.Sprintf("%s expects a number or object literal in slice 2", name), arg.NodePos())
+				t.add(CodeModifierUnsupported, fmt.Sprintf("%s expects a number or object literal in slice 3", name), arg.NodePos())
 				return "", "", false
 			}
 		}
 		expr, ok := t.emitExpression(arg)
 		if !ok {
-			t.add(CodeModifierUnsupported, fmt.Sprintf("%s argument is not translatable in slice 2", name), arg.NodePos())
+			t.add(CodeModifierUnsupported, fmt.Sprintf("%s argument is not translatable in slice 3", name), arg.NodePos())
 			return "", "", false
 		}
 		return name, expr, true
@@ -786,18 +1296,33 @@ func (t *translator) emitModifier(modifier *ast.UIModifier, owner lexer.Position
 			return "", "", false
 		}
 		if !isNumberExpression(arg) && !isStringExpression(arg) {
-			t.add(CodeModifierUnsupported, fmt.Sprintf("%s expects a number or string literal in slice 2", name), arg.NodePos())
+			t.add(CodeModifierUnsupported, fmt.Sprintf("%s expects a number or string literal", name), arg.NodePos())
 			return "", "", false
 		}
 		expr, ok := t.emitExpression(arg)
 		if !ok {
-			t.add(CodeModifierUnsupported, fmt.Sprintf("%s argument is not translatable in slice 2", name), arg.NodePos())
+			t.add(CodeModifierUnsupported, fmt.Sprintf("%s argument is not translatable", name), arg.NodePos())
+			return "", "", false
+		}
+		return name, expr, true
+	case "borderRadius":
+		arg, ok := requireOne()
+		if !ok {
+			return "", "", false
+		}
+		if !isNumberExpression(arg) {
+			t.add(CodeModifierUnsupported, "borderRadius expects a numeric literal", arg.NodePos())
+			return "", "", false
+		}
+		expr, ok := t.emitExpression(arg)
+		if !ok {
+			t.add(CodeModifierUnsupported, "borderRadius argument is not translatable", arg.NodePos())
 			return "", "", false
 		}
 		return name, expr, true
 	case "bold":
 		if len(args) != 0 {
-			t.add(CodeModifierUnsupported, "bold takes no arguments in slice 2", owner)
+			t.add(CodeModifierUnsupported, "bold takes no arguments in slice 3", owner)
 			return "", "", false
 		}
 		return "bold", "true", true
@@ -811,12 +1336,12 @@ func (t *translator) emitModifier(modifier *ast.UIModifier, owner lexer.Position
 		}
 		literal, isString := arg.(*ast.StringLiteral)
 		if !isString || literal.Value != "bold" {
-			t.add(CodeModifierUnsupported, "fontWeight supports only \"bold\" in slice 2", arg.NodePos())
+			t.add(CodeModifierUnsupported, "fontWeight supports only \"bold\" in slice 3", arg.NodePos())
 			return "", "", false
 		}
 		return "bold", "true", true
 	default:
-		t.add(CodeModifierUnsupported, fmt.Sprintf("modifier %q is not supported in slice 2", name), owner)
+		t.add(CodeModifierUnsupported, fmt.Sprintf("modifier %q is not supported in slice 3", name), owner)
 		return "", "", false
 	}
 }
@@ -838,18 +1363,18 @@ func isStringExpression(expression ast.Expression) bool {
 
 // eventBody re-renders a block handler from the parsed AST rather than copying
 // its source text. Copying was safe for slice 1, where every statement was
-// emitted verbatim, but slice 2 rewrites `x.toString()` to canonical `str(x)`
+// emitted verbatim, but slice 3 rewrites `x.toString()` to canonical `str(x)`
 // and `x.length` to canonical `len(x)`; a verbatim copy would leak legacy-only
 // syntax into the canonical gate.
 func (t *translator) eventBody(handler ast.Expression, owner lexer.Position) (string, bool) {
 	arrow, ok := handler.(*ast.ArrowFuncExpr)
 	if !ok {
-		t.add(CodeEventUnsupported, "onClick must use a block handler (`onClick => { ... }`) in slice 2", owner)
+		t.add(CodeEventUnsupported, "onClick must use a block handler (`onClick => { ... }`)", owner)
 		return "", false
 	}
 	block, ok := arrow.Body.(*ast.BlockStatement)
 	if !ok {
-		t.add(CodeEventUnsupported, "onClick must use a block handler (`onClick => { ... }`) in slice 2", owner)
+		t.add(CodeEventUnsupported, "onClick must use a block handler (`onClick => { ... }`)", owner)
 		return "", false
 	}
 	lines, ok := t.emitStatements(block.Body, 0)
@@ -873,67 +1398,103 @@ func (t *translator) emitStatements(statements []ast.Statement, depth int) ([]st
 	return lines, true
 }
 
+func (t *translator) statementErrorCode() string {
+	if t.statementCode != "" {
+		return t.statementCode
+	}
+	return CodeEventUnsupported
+}
+
 func (t *translator) emitStatement(statement ast.Statement, depth int) ([]string, bool) {
 	indent := strings.Repeat("  ", depth)
 	switch statement := statement.(type) {
 	case *ast.VarDecl:
 		if statement.Kind == "var" {
-			t.add(CodeEventUnsupported, "event handlers support let/const declarations only", statement.Pos)
+			t.add(t.statementErrorCode(), "only let/const declarations are supported", statement.Pos)
 			return nil, false
 		}
-		declaration := statement.Kind + " " + statement.Name
+		typ := ""
 		if statement.Type != nil {
-			typ, ok := typeText(statement.Type)
+			var ok bool
+			typ, ok = typeText(statement.Type)
 			if !ok {
-				t.add(CodeEventUnsupported, "event handler declares a type annotation that slice 2 cannot translate", statement.Pos)
+				t.add(t.statementErrorCode(), "declaration type annotation cannot be translated", statement.Pos)
 				return nil, false
 			}
+		}
+		declaration := statement.Kind + " " + statement.Name
+		if typ != "" {
 			declaration += ": " + typ
 		}
+		var prelude []string
 		if statement.Init != nil {
-			value, ok := t.emitExpression(statement.Init)
+			value, extra, ok := t.emitValueForType(statement.Init, typ, depth)
 			if !ok {
-				t.add(CodeEventUnsupported, "event handler initializer is not translatable in slice 2", statement.Pos)
+				t.add(t.statementErrorCode(), "initializer is not translatable", statement.Pos)
 				return nil, false
 			}
+			prelude = extra
 			declaration += " = " + value
 		}
-		return []string{indent + declaration + ";"}, true
+		if typ != "" && t.structNames[typ] {
+			t.structured[statement.Name] = true
+		}
+		return append(prelude, indent+declaration+";"), true
 
 	case *ast.ExprStatement:
 		switch expression := statement.Expr.(type) {
 		case *ast.AssignExpr:
-			target, ok := expression.Left.(*ast.Identifier)
-			if !ok {
-				t.add(CodeEventUnsupported, "event handler assignments must target a state name in slice 2", statement.Pos)
+			if expression.Op != "=" && expression.Op != "+=" && expression.Op != "-=" {
+				t.add(t.statementErrorCode(), fmt.Sprintf("assignment operator %q is not supported", expression.Op), statement.Pos)
 				return nil, false
 			}
-			if expression.Op != "=" && expression.Op != "+=" && expression.Op != "-=" {
-				t.add(CodeEventUnsupported, fmt.Sprintf("assignment operator %q is not supported in event handlers in slice 2", expression.Op), statement.Pos)
+			target, ok := t.emitExpression(expression.Left)
+			if !ok {
+				t.add(t.statementErrorCode(), "assignment target must be a name or a field of a struct value", statement.Pos)
 				return nil, false
 			}
 			value, ok := t.emitExpression(expression.Right)
 			if !ok {
-				t.add(CodeEventUnsupported, "event handler expression is not translatable in slice 2", statement.Pos)
+				t.add(t.statementErrorCode(), "assignment expression is not translatable", statement.Pos)
 				return nil, false
 			}
-			return []string{indent + target.Name + " " + expression.Op + " " + value + ";"}, true
+			return []string{indent + target + " " + expression.Op + " " + value + ";"}, true
 
 		case *ast.CallExpr:
-			callee, ok := expression.Callee.(*ast.Identifier)
-			if !ok {
-				t.add(CodeEventUnsupported, "event handler calls must name a function directly in slice 2", statement.Pos)
+			if len(expression.TypeArgs) != 0 {
+				t.add(t.statementErrorCode(), "generic calls are not supported", statement.Pos)
 				return nil, false
 			}
-			if len(expression.TypeArgs) != 0 {
-				t.add(CodeEventUnsupported, "generic event handler calls are not supported in slice 2", statement.Pos)
+			if callee, ok := expression.Callee.(*ast.MemberExpr); ok && callee.Property == "push" {
+				// Preserve mutation: legacy `a.push(x)` updates `a`, while the
+				// canonical push builtin returns a new array. Assigning the
+				// result back keeps the observable behaviour.
+				if len(expression.Arguments) != 1 {
+					t.add(t.statementErrorCode(), "push takes exactly one argument", statement.Pos)
+					return nil, false
+				}
+				target, ok := t.emitExpression(callee.Object)
+				if !ok {
+					t.add(t.statementErrorCode(), "push receiver is not translatable", statement.Pos)
+					return nil, false
+				}
+				value, ok := t.emitExpression(expression.Arguments[0])
+				if !ok {
+					t.add(t.statementErrorCode(), "push argument is not translatable", expression.Arguments[0].NodePos())
+					return nil, false
+				}
+				return []string{indent + target + " = push(" + target + ", " + value + ");"}, true
+			}
+			callee, ok := expression.Callee.(*ast.Identifier)
+			if !ok {
+				t.add(t.statementErrorCode(), "call target must name a function directly", statement.Pos)
 				return nil, false
 			}
 			arguments := make([]string, 0, len(expression.Arguments))
 			for _, argument := range expression.Arguments {
 				value, ok := t.emitExpression(argument)
 				if !ok {
-					t.add(CodeEventUnsupported, "event handler call argument is not translatable in slice 2", argument.NodePos())
+					t.add(t.statementErrorCode(), "call argument is not translatable", argument.NodePos())
 					return nil, false
 				}
 				arguments = append(arguments, value)
@@ -941,11 +1502,66 @@ func (t *translator) emitStatement(statement ast.Statement, depth int) ([]string
 			return []string{indent + callee.Name + "(" + strings.Join(arguments, ", ") + ");"}, true
 		}
 
+	case *ast.ReturnStatement:
+		if statement.Value == nil {
+			return []string{indent + "return;"}, true
+		}
+		value, prelude, ok := t.emitValueForType(statement.Value, t.currentReturnStruct, depth)
+		if !ok {
+			t.add(t.statementErrorCode(), "return value is not translatable", statement.Pos)
+			return nil, false
+		}
+		return append(prelude, indent+"return "+value+";"), true
+
 	case *ast.IfStatement:
 		return t.emitIfStatement(statement, depth)
 	}
-	t.add(CodeEventUnsupported, fmt.Sprintf("event handler statement %T is not supported in slice 2", statement), statement.NodePos())
+	t.add(t.statementErrorCode(), fmt.Sprintf("statement %T is not supported", statement), statement.NodePos())
 	return nil, false
+}
+
+// emitValueForType emits a value and, when the target type is a declared struct
+// and the value is a legacy object literal, reconstructs the canonical named
+// struct literal (`Post { ... }`). It also hoists typed empty array literals:
+// canonical infers `[]` as List<Any>, which is not assignable to Array<String>,
+// and an annotated let is the one canonical form that pins the element type.
+func (t *translator) emitValueForType(expression ast.Expression, typeName string, depth int) (value string, prelude []string, ok bool) {
+	object, isObject := expression.(*ast.ObjectLiteral)
+	if !isObject || typeName == "" || !t.structNames[typeName] {
+		value, ok := t.emitExpression(expression)
+		return value, nil, ok
+	}
+	decl := t.structs[typeName]
+	fieldTypes := make(map[string]*ast.TypeAnnotation, len(decl.Fields))
+	if decl != nil {
+		for _, field := range decl.Fields {
+			fieldTypes[field.Name] = field.Type
+		}
+	}
+	indent := strings.Repeat("  ", depth)
+	parts := make([]string, 0, len(object.Fields))
+	for _, field := range object.Fields {
+		fieldValue := ""
+		if annotation, known := fieldTypes[field.Name]; known {
+			if array, isArray := field.Value.(*ast.ArrayLiteral); isArray && len(array.Elements) == 0 {
+				if typ, ok := typeText(annotation); ok && strings.HasPrefix(typ, "Array<") {
+					name := fmt.Sprintf("__uibridge_empty_%d", t.emptyCounter)
+					t.emptyCounter++
+					prelude = append(prelude, indent+"let "+name+": "+typ+" = [];")
+					fieldValue = name
+				}
+			}
+		}
+		if fieldValue == "" {
+			emitted, ok := t.emitExpression(field.Value)
+			if !ok {
+				return "", nil, false
+			}
+			fieldValue = emitted
+		}
+		parts = append(parts, field.Name+": "+fieldValue)
+	}
+	return typeName + " {" + strings.Join(parts, ", ") + "}", prelude, true
 }
 
 // emitIfStatement renders canonical `if`/`else` from the legacy AST. POS uses a
@@ -955,11 +1571,11 @@ func (t *translator) emitIfStatement(statement *ast.IfStatement, depth int) ([]s
 	indent := strings.Repeat("  ", depth)
 	condition, ok := t.emitExpression(statement.Condition)
 	if !ok {
-		t.add(CodeEventUnsupported, "event handler if condition is not translatable in slice 2", statement.Pos)
+		t.add(t.statementErrorCode(), "if condition is not translatable", statement.Pos)
 		return nil, false
 	}
 	if statement.Consequent == nil {
-		t.add(CodeEventUnsupported, "event handler if statement has no body in slice 2", statement.Pos)
+		t.add(t.statementErrorCode(), "if statement has no body", statement.Pos)
 		return nil, false
 	}
 
@@ -989,7 +1605,7 @@ func (t *translator) emitIfStatement(statement *ast.IfStatement, depth int) ([]s
 		nested[0] = indent + "} else " + strings.TrimPrefix(nested[0], indent)
 		lines = append(lines, nested...)
 	default:
-		t.add(CodeEventUnsupported, fmt.Sprintf("event handler else branch %T is not supported in slice 2", alternative), statement.Pos)
+		t.add(t.statementErrorCode(), fmt.Sprintf("else branch %T is not supported", alternative), statement.Pos)
 		return nil, false
 	}
 	return lines, true
@@ -1071,17 +1687,28 @@ func (t *translator) emitExpression(expression ast.Expression) (string, bool) {
 // the legacy `+` concatenation path used.
 func (t *translator) emitCallExpression(call *ast.CallExpr) (string, bool) {
 	if len(call.TypeArgs) != 0 {
-		t.add(CodeMethodUnsupported, "generic call expressions are not supported in slice 2", call.Pos)
+		t.add(CodeMethodUnsupported, "generic call expressions are not supported", call.Pos)
 		return "", false
 	}
 	switch callee := call.Callee.(type) {
 	case *ast.MemberExpr:
 		if callee.Optional {
-			t.add(CodeMethodUnsupported, "optional method calls are not supported in slice 2", call.Pos)
+			t.add(CodeMethodUnsupported, "optional method calls are not supported", call.Pos)
 			return "", false
 		}
+		if callee.Property == "push" && len(call.Arguments) == 1 {
+			object, ok := t.emitExpression(callee.Object)
+			if !ok {
+				return "", false
+			}
+			value, ok := t.emitExpression(call.Arguments[0])
+			if !ok {
+				return "", false
+			}
+			return "push(" + object + ", " + value + ")", true
+		}
 		if callee.Property != "toString" {
-			t.add(CodeMethodUnsupported, fmt.Sprintf("method %q has no canonical equivalent in slice 2; only toString() is translated", callee.Property), call.Pos)
+			t.add(CodeMethodUnsupported, fmt.Sprintf("method %q has no canonical equivalent; only toString() and push() are translated", callee.Property), call.Pos)
 			return "", false
 		}
 		if len(call.Arguments) != 0 {
@@ -1094,6 +1721,15 @@ func (t *translator) emitCallExpression(call *ast.CallExpr) (string, bool) {
 		}
 		return "str(" + object + ")", true
 	case *ast.Identifier:
+		if len(call.Arguments) == 0 {
+			switch callee.Name {
+			case "crypto_uuid", "time_now":
+				t.warn(CodeBuiltinNativeRewrite,
+					fmt.Sprintf("%s() has no canonical NilLang builtin; emitted as native(%q) to keep the host symbol instead of inventing a value", callee.Name, callee.Name),
+					call.Pos)
+				return "native(" + quoteString(callee.Name) + ")", true
+			}
+		}
 		arguments := make([]string, 0, len(call.Arguments))
 		for _, argument := range call.Arguments {
 			value, ok := t.emitExpression(argument)
@@ -1104,30 +1740,48 @@ func (t *translator) emitCallExpression(call *ast.CallExpr) (string, bool) {
 		}
 		return callee.Name + "(" + strings.Join(arguments, ", ") + ")", true
 	default:
-		t.add(CodeMethodUnsupported, fmt.Sprintf("call target %T has no canonical equivalent in slice 2", call.Callee), call.Pos)
+		t.add(CodeMethodUnsupported, fmt.Sprintf("call target %T has no canonical equivalent", call.Callee), call.Pos)
 		return "", false
 	}
 }
 
-// emitMemberExpression translates the one legacy property with a canonical
-// equivalent. `x.length` becomes `len(x)`: canonical registers `len(Any) ->
-// Int` and the evaluator measures runes for strings and length for arrays.
-// Canonical has no `.length` property; leaving it in the output typechecks as
-// Any but fails at run time.
+// emitMemberExpression translates the legacy properties with a canonical
+// equivalent. `x.length` becomes `len(x)`. Field access is passed through only
+// for a value already known to be a declared struct (a prop, a state, a function
+// parameter, or a local annotated with a struct type); canonical checks the
+// field against that type. An unknown member on a string or primitive is still
+// refused, so slice-2 diagnostics like `label.size` do not silently disappear.
 func (t *translator) emitMemberExpression(member *ast.MemberExpr) (string, bool) {
 	if member.Optional {
-		t.add(CodePropertyUnsupported, "optional property access is not supported in slice 2", member.Pos)
+		t.add(CodePropertyUnsupported, "optional property access is not supported", member.Pos)
 		return "", false
 	}
-	if member.Property != "length" {
-		t.add(CodePropertyUnsupported, fmt.Sprintf("property %q has no canonical equivalent in slice 2; only .length is translated", member.Property), member.Pos)
+	if member.Property == "length" {
+		object, ok := t.emitExpression(member.Object)
+		if !ok {
+			return "", false
+		}
+		return "len(" + object + ")", true
+	}
+	if !t.isStructuredExpression(member.Object) {
+		t.add(CodePropertyUnsupported, fmt.Sprintf("property %q has no canonical equivalent; only .length and fields of declared struct values are translated", member.Property), member.Pos)
 		return "", false
 	}
 	object, ok := t.emitExpression(member.Object)
 	if !ok {
 		return "", false
 	}
-	return "len(" + object + ")", true
+	return object + "." + member.Property, true
+}
+
+func (t *translator) isStructuredExpression(expression ast.Expression) bool {
+	switch expression := expression.(type) {
+	case *ast.Identifier:
+		return t.structured[expression.Name]
+	case *ast.MemberExpr:
+		return t.isStructuredExpression(expression.Object)
+	}
+	return false
 }
 
 func supportedUnaryOp(op string) bool {
@@ -1150,13 +1804,24 @@ func typeText(annotation *ast.TypeAnnotation) (string, bool) {
 	if annotation == nil {
 		return "", true
 	}
-	if annotation.Func != nil || len(annotation.Generic) > 0 || len(annotation.Union) > 0 || len(annotation.Tuple) > 0 || annotation.Array || annotation.Nullable {
+	if annotation.Func != nil || len(annotation.Union) > 0 || len(annotation.Tuple) > 0 || annotation.Array || annotation.Nullable {
 		return "", false
 	}
 	if annotation.Name == "" {
 		return "", false
 	}
-	return annotation.Name, true
+	if len(annotation.Generic) == 0 {
+		return annotation.Name, true
+	}
+	parts := make([]string, 0, len(annotation.Generic))
+	for _, generic := range annotation.Generic {
+		text, ok := typeText(generic)
+		if !ok {
+			return "", false
+		}
+		parts = append(parts, text)
+	}
+	return annotation.Name + "<" + strings.Join(parts, ", ") + ">", true
 }
 
 func quoteString(value string) string {
@@ -1224,6 +1889,117 @@ func (t *translator) renderComponent(name string, states []stateDef, root string
 	}
 	builder.WriteString("}\n")
 	return builder.String()
+}
+
+// renderComponentPlan lowers one validated component according to its shape.
+// Stateful components keep a canonical component; stateless components become a
+// function with props as parameters, and their build-tree events become named
+// top-level helper functions.
+func (t *translator) renderComponentPlan(plan *componentPlan) (string, bool) {
+	if plan == nil || plan.decl == nil || plan.decl.BuildBody == nil {
+		return "", false
+	}
+
+	savedStructured := t.structured
+	savedPrefix := t.eventPrefix
+	savedCode := t.statementCode
+	savedReturn := t.currentReturnStruct
+	t.structured = make(map[string]bool)
+	t.events = nil
+	t.statementCode = CodeEventUnsupported
+	t.currentReturnStruct = ""
+
+	defer func() {
+		t.structured = savedStructured
+		t.eventPrefix = savedPrefix
+		t.statementCode = savedCode
+		t.currentReturnStruct = savedReturn
+	}()
+
+	if len(plan.states) > 0 {
+		if len(plan.props) > 0 {
+			return "", false
+		}
+		for _, state := range plan.states {
+			if t.structNames[state.typ] {
+				t.structured[state.name] = true
+			}
+		}
+		t.eventPrefix = ""
+		root, ok := t.emitNode(plan.decl.BuildBody)
+		if !ok || t.failed() {
+			return "", false
+		}
+		return t.renderComponent(plan.name, plan.states, root, t.events), true
+	}
+
+	for _, prop := range plan.props {
+		if t.structNames[prop.typ] {
+			t.structured[prop.name] = true
+		}
+	}
+	t.eventPrefix = plan.name + "_"
+	root, ok := t.emitNode(plan.decl.BuildBody)
+	if !ok || t.failed() {
+		return "", false
+	}
+	chunk := t.renderFunctionComponent(plan.name, plan.props, root)
+	for _, event := range t.events {
+		chunk += t.renderEventHelper(event.name, plan.props, event.body)
+	}
+	return chunk, true
+}
+
+func (t *translator) renderFunctionComponent(name string, props []propDef, root string) string {
+	var builder strings.Builder
+	builder.WriteString("fn ")
+	builder.WriteString(name)
+	builder.WriteString("(")
+	builder.WriteString(renderProps(props))
+	builder.WriteString(") -> Any {\n")
+	builder.WriteString("  return {\"type\":\"Page\",\"title\":")
+	builder.WriteString(quoteString(name))
+	builder.WriteString(",\"content\":[")
+	builder.WriteString(root)
+	builder.WriteString("]};\n")
+	builder.WriteString("}\n")
+	return builder.String()
+}
+
+func (t *translator) renderEventHelper(name string, props []propDef, body string) string {
+	params := renderProps(props)
+	if params != "" {
+		params += ", "
+	}
+	params += "payload: Any"
+
+	var builder strings.Builder
+	builder.WriteString("fn ")
+	builder.WriteString(name)
+	builder.WriteString("(")
+	builder.WriteString(params)
+	builder.WriteString(") -> Void {\n")
+	if body := dedent(body); body != "" {
+		for _, line := range strings.Split(body, "\n") {
+			builder.WriteString("  ")
+			builder.WriteString(line)
+			builder.WriteString("\n")
+		}
+	}
+	builder.WriteString("}\n")
+	return builder.String()
+}
+
+func renderProps(props []propDef) string {
+	rendered := make([]string, 0, len(props))
+	for _, prop := range props {
+		if prop.typ == "" {
+			rendered = append(rendered, prop.name)
+			continue
+		}
+		rendered = append(rendered, prop.name+": "+prop.typ)
+	}
+	return strings.Join(rendered, ", ")
 }
 
 func dedent(body string) string {

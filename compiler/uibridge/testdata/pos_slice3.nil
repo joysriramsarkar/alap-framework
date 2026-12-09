@@ -1,0 +1,54 @@
+// pos_slice3.nil — slice-3 fixture for the source-level UI bridge.
+// It exercises multiple components, a prop-only helper used positionally, an
+// unused prop-only component, a stateful entry component, a droppable UI
+// import, a struct declaration, ScrollView, borderRadius and an event body.
+
+import { Column, Text, ScrollView } from "alap/web"
+
+struct Post {
+    id: String,
+    likes: Int,
+}
+
+component Greeting {
+    prop name: String
+
+    build() {
+        Text("Hello, " + name)
+            .fontSize(16)
+            .borderRadius(4)
+    }
+}
+
+component UnusedBadge {
+    prop label: String
+
+    build() {
+        Text(label)
+    }
+}
+
+@Entry
+@Component
+component Slice3App {
+    @State count: Int = 0
+
+    build() {
+        Column {
+            Greeting("Joy")
+
+            ScrollView {
+                Text("Count: " + count.toString())
+                    .borderRadius(8)
+            }
+
+            Button("Add") {
+                onClick => {
+                    count = count + 1
+                    print("count " + count.toString())
+                }
+            }
+            .borderRadius(6)
+        }
+    }
+}

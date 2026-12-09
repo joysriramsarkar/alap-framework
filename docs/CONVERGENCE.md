@@ -493,18 +493,26 @@ current behavior.
 ### UI bridge
 
 - [~] Legacy `component`/`build()` is accepted as compatibility input and
-      lowered by a versioned bridge. Slice 2 (`compiler/uibridge`) translates
-      one component, `@State`, a single `build()` tree from a widget/modifier
-      subset, `onClick` handlers, `if`/`let` event bodies, and proven
-      `toString`→`str`/`.length`→`len` rewrites. `@Entry` is accepted only as
-      explicit metadata (`AllowEntry` warning); imports, props,
-      lifecycle/methods, loops, and unsupported widgets are explicit refusals.
-      The shipped POS source translates, passes canonical `CheckSource`, and
-      lowers; end-to-end POS rendering is not claimed.
+      lowered by a versioned bridge. Slice 3 (`compiler/uibridge`) translates
+      multiple components, `@State`, `prop`/`@Prop` inputs, a single `build()`
+      tree per component, `onClick` handlers, `if`/`let` event bodies, proven
+      `toString`→`str`/`.length`→`len` rewrites and `push` mutation, struct
+      declarations, top-level functions whose bodies stay in the subset, and
+      imports from a documented UI-only allowlist (dropped with a warning).
+      Stateless components lower to canonical functions with props as
+      parameters; stateful components stay canonical `component`/`render`/`on`.
+      Child component use lowers to a positional call expression. `@Entry` is
+      accepted only as explicit metadata (`AllowEntry` warning); lifecycle,
+      loops, named arguments, non-UI imports, props combined with state, and
+      unsupported widgets remain explicit refusals. **The shipped social source
+      translates, passes canonical `CheckSource`, and lowers; end-to-end social
+      rendering is not claimed.** The shipped POS source remains covered.
 - [ ] Canonical `component`/`render` is the long-term syntax; the bridge does
       not add new canonical grammar.
-- [ ] Props, state, events, slots, keys, lifecycle and disposal survive the
-      bridge.
+- [ ] Props, slots, keys, lifecycle and disposal fully survive the bridge. Props
+      are supported only as stateless function parameters; runtime event
+      dispatch for a function-lowered component is not wired, and canonical
+      renderers may ignore `ScrollView`/layout-only hash keys.
 - [x] Unsupported widgets and ambiguous constructs are named errors, not empty
       nodes or silent drops (slice-1 `UI_BRIDGE_*` diagnostics).
 - [x] The current boundary is pinned: canonical `Run` rejects legacy UI source

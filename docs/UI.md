@@ -171,15 +171,27 @@ writes inline announcements. Generated Android/iOS scaffolds contain native
 announcement helpers (`AlapAccessibility`) that the host app can call; they are
 scaffold hooks, not a full runtime screen-reader bridge.
 
-## Source-level UI bridge (slice 1)
+## Source-level UI bridge (slice 3)
 
-`compiler/uibridge` translates a deliberately narrow legacy surface — one
-`component`, `@State` fields, one `build()` tree from `Column`/`Row`/`Text`/
-`Button`/`Spacer`/`Divider`/`Image`/`Card`, safe modifiers, and one `onClick`
-handler — into canonical `component/state/render/on` source. The translated
-source is only accepted after `canonical.CheckSource` passes. Unsupported
-constructs (`@Entry`, props, imports, lifecycle/methods, complex expressions,
-other widgets) return named `UI_BRIDGE_*` diagnostics instead of being dropped.
+`compiler/uibridge` translates a documented legacy surface — multiple
+`component` declarations, `@State` fields, `prop`/`@Prop` inputs, one `build()`
+tree per component from `Column`/`Row`/`Text`/`Button`/`Spacer`/`Divider`/
+`Image`/`Card`/`ScrollView`, safe modifiers including `borderRadius`, `onClick`
+handlers, structs, top-level functions in the subset, and UI-only imports that
+are dropped with a warning — into canonical NilLang source. Stateless components
+become functions whose props are parameters; stateful components keep
+`component/state/render/on`. Child component use becomes a positional call
+expression. The translated source is only accepted after
+`canonical.CheckSource` passes. Unsupported constructs (`@Entry` without opt-in,
+props combined with state, lifecycle/methods, loops, named arguments, non-UI
+imports, complex expressions, other widgets) return named `UI_BRIDGE_*`
+diagnostics instead of being dropped.
+
+The shipped social source translates and passes canonical `CheckSource` with a
+lowered program; end-to-end social rendering is **not** claimed. Function-lowered
+components keep their event bodies as named top-level helper functions but the
+bridge does not wire runtime event dispatch for them, and canonical renderers may
+ignore layout-only hash keys such as `ScrollView` and `borderRadius`.
 This is not full POS/social-app convergence.
 
 ## Reference POS app

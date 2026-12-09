@@ -543,11 +543,16 @@ int main(int argc, char **argv)
 			"VK_KHR_alap_nonexistent_surface";
 		VkInstance probe_instance = VK_NULL_HANDLE;
 		const char *extensions[2];
+		int present;
 
 		extensions[0] = VK_KHR_SURFACE_EXTENSION_NAME;
 		extensions[1] = missing_extension;
 
-		if (has_instance_extension(missing_extension) != 0)
+		present = has_instance_extension(missing_extension);
+		if (present < 0)
+			return failf(
+				"negative test precondition failed: could not enumerate instance extensions");
+		if (present > 0)
 			return failf(
 				"negative test precondition failed: %s is unexpectedly present",
 				missing_extension);

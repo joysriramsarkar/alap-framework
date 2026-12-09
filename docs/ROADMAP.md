@@ -145,12 +145,16 @@ legacy pipeline by default.
         `--capability` grants and no fallback; canonical
         `alapc -canonical -out` emits NABC v2 (the legacy path emits v1).
         Default execution remains legacy.
-  - [x] Source-level UI bridge (`compiler/uibridge`): one component,
-        `@State`, `build()`, a small widget/modifier subset, `onClick`
-        hoisting, `@Entry` metadata policy, `if`/`let` event bodies, and
-        proven rewrites (`toString`→`str`, `.length`→`len`). The shipped POS
-        source now translates and passes canonical `CheckSource`; end-to-end
-        POS rendering is **not** claimed, and social/imports/props remain
+  - [x] Source-level UI bridge (`compiler/uibridge`): multiple components,
+        `@State`, props lowered to stateless function parameters, `build()`, a
+        widget/modifier subset including `ScrollView`/`borderRadius`, `onClick`
+        hoisting, `@Entry` metadata policy, `if`/`let` event bodies, proven
+        rewrites (`toString`→`str`, `.length`→`len`, `push` mutation), struct
+        declarations, top-level functions in the subset, UI-only import dropping,
+        and positional child component calls. The shipped POS and social sources
+        translate and pass canonical `CheckSource` with a lowered program;
+        end-to-end POS/social rendering is **not** claimed. Lifecycle, loops,
+        named arguments, non-UI imports and props combined with state remain
         explicit refusals with named `UI_BRIDGE_*` diagnostics.
   - [ ] Legacy Alap remains default; UI/component extensions still need the
         full bridge. The two pipelines emit incompatible NABC encodings (Alap v1
