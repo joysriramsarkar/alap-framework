@@ -93,6 +93,7 @@ type canonicalAction int
 const (
 	canonicalCheck canonicalAction = iota
 	canonicalRun
+	canonicalEmit
 )
 
 // selectCanonicalAction rejects flags canonical cannot honor instead of
@@ -104,10 +105,13 @@ func selectCanonicalAction(check, dump, run bool, outFile string) (canonicalActi
 	if dump {
 		return canonicalCheck, fmt.Errorf("alapc: -canonical does not expose legacy NABC disassembly; use canonical NilLang tooling")
 	}
-	if run || outFile == "" {
+	if run {
 		return canonicalRun, nil
 	}
-	return canonicalCheck, fmt.Errorf("alapc: -canonical currently supports -check and -run; canonical bytecode output is not silently emitted in NABC format")
+	if outFile != "" {
+		return canonicalEmit, nil
+	}
+	return canonicalRun, nil
 }
 
 func main() {
@@ -251,6 +255,12 @@ func runCanonical(filename, src string) {
 			fmt.Fprintf(os.Stderr, "alapc: canonical runtime error: %v\n", err)
 			os.Exit(1)
 		}
+	case canonicalEmit:
+		if err := alapcanonical.WriteBytecodeFile(filename, *outFile, options); err != nil {
+			fmt.Fprintf(os.Stderr, "alapc: canonical bytecode error: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("✓ %s canonical NABC v2 bytecode written to %s\n", filename, *outFile)
 	}
 }
 

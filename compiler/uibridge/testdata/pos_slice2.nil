@@ -1,0 +1,53 @@
+// pos_slice2.nil — POS-shaped fixture for slice 2 of the source-level UI bridge.
+// It exercises @Entry-as-metadata, margin, string concatenation with
+// toString(), .length, a state read as a Text argument, and an if/else event
+// body. Every emitted construct must pass canonical.CheckSource.
+
+@Entry
+@Component
+component POSSlice2 {
+    @State cashier: string = "Cashier #101"
+    @State itemCount: i32 = 0
+    @State statusMsg: string = "Ready for scanning"
+
+    build() {
+        Column {
+            Row {
+                Text(cashier)
+                    .fontSize(14)
+                    .margin({ bottom: 8 })
+
+                Text("Active cart")
+                    .fontSize(12)
+                    .bold()
+            }
+            .backgroundColor("#176BFF")
+            .padding({ horizontal: 16, vertical: 12 })
+            .width("100%")
+
+            Text("Items: " + itemCount.toString())
+                .fontSize(16)
+                .margin(4)
+
+            Text("Cashier name length: " + cashier.length.toString())
+                .fontSize(12)
+
+            Button("Add for " + cashier) {
+                onClick => {
+                    itemCount = itemCount + 1
+                    if itemCount > 0 {
+                        statusMsg = "Added " + itemCount.toString()
+                    } else {
+                        statusMsg = "Nothing added"
+                    }
+                }
+            }
+            .backgroundColor("#34C759")
+            .color("#FFFFFF")
+            .padding({ horizontal: 16, vertical: 8 })
+        }
+        .padding(16)
+        .width("100%")
+        .height("100%")
+    }
+}

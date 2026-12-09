@@ -157,9 +157,9 @@ component WithWidgetDecorator {
 		{
 			name: "unsupported modifier",
 			code: CodeModifierUnsupported,
-			src: `component WithMargin {
+			src: `component WithShadow {
     @State n: i32 = 0
-    build() { Text("hi").margin(8) }
+    build() { Text("hi").shadow(2) }
 }`,
 		},
 		{
@@ -286,7 +286,7 @@ func TestTranslateEmptySource(t *testing.T) {
 func TestDiagnosticsCarryPositions(t *testing.T) {
 	source := `component C {
     @State n: i32 = 0
-    build() { Text("hi").margin(8) }
+    build() { Text("hi").shadow(2) }
 }`
 	_, diagnostics, err := Translate(source, "positions.nil")
 	if err == nil {

@@ -2,9 +2,9 @@
 // Usage:
 //
 //	alap init <name>            create a new Alap project
-//	alap run [file]             compile and run
+//	alap run [file]             compile and run (legacy by default; --canonical opt-in)
 //	alap build <platform>       build for platform: onuron|android|ios|linux|web
-//	alap check                  type-check all .nil files
+//	alap check [files...]       type-check (legacy by default; --canonical opt-in)
 //	alap fmt                    format all .nil files
 //	alap test                   run tests
 //	alap clean                  clean build artifacts
@@ -273,11 +273,7 @@ func main() {
 		}
 		cmdInit(name)
 	case "run":
-		file := "src/main.nil"
-		if len(args) > 0 {
-			file = args[0]
-		}
-		cmdRun(file)
+		cmdRun(args)
 	case "repl":
 		repl.Start(os.Stdin, os.Stdout)
 	case "lsp":
@@ -300,7 +296,7 @@ func main() {
 		}
 		cmdBuild(platform)
 	case "check":
-		cmdCheck()
+		cmdCheck(args)
 	case "test":
 		cmdTest()
 	case "fmt":
@@ -330,6 +326,11 @@ func printHelp() {
 Commands:
   alap init <name>         Create a new Alap project
   alap run [file]          Compile and run (default: src/main.nil)
+                            --canonical   use canonical NilLang (opt-in)
+                            --legacy      explicitly use the legacy default
+                            --frontend=canonical|legacy
+                            --capability  grant canonical capability (repeatable;
+                                          requires --canonical)
   alap repl                Start interactive NilLang REPL
   alap lsp                 Start Language Server Protocol daemon
   alap pm <command>        NilPM: install|sync|verify|resolve|list|add|remove
@@ -339,16 +340,28 @@ Commands:
                             ios     → iOS app / Metal scaffold
                             linux   → Linux desktop bundle / Flatpak
                             web     → Web bundle (index.html + main.nabc; NABC, not Wasm)
-  alap check               Type-check all .nil source files
+  alap check [files...]    Type-check .nil files (default: project scan)
+                            --canonical   check with canonical NilLang (opt-in)
+                            --legacy      explicitly use the legacy default
+                            --frontend=canonical|legacy
+                            --capability  pre-enable a canonical capability
+                                          (repeatable; requires --canonical)
   alap test                Run test files (*_test.nil)
   alap fmt                 Format all .nil files
   alap add <package>       Add package dependency to alap.yaml
   alap clean               Remove build artifacts
   alap version             Print version
 
+Canonical NilLang is opt-in and never falls back to the legacy pipeline.
+'alap run --canonical' executes top-level statements as written; it does not
+append 'main();' the way the legacy pipeline does.
+
 Examples:
   alap init my-app
   alap run
+  alap run --canonical examples/hello/main.nil
+  alap run --canonical --capability stdout script.nil
+  alap check --canonical examples/hello/main.nil
   alap repl
   alap build onuron
   alap build android
@@ -477,7 +490,34 @@ func buildEntryBytecode(info projectInfo) ([]byte, error) {
 	return codegen.Serialize(mod), nil
 }
 
-func cmdRun(file string) {
+func cmdRun(args []string) {
+	selection, err := parseFrontendArgs("alap run", args, 1)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, "Usage: alap run [--canonical|--legacy|--frontend=canonical|legacy] [--capability name]... [file]")
+		os.Exit(2)
+	}
+	if selection.warning != "" {
+		fmt.Fprintln(os.Stderr, selection.warning)
+	}
+
+	file := "src/main.nil"
+	if len(selection.files) > 0 {
+		file = selection.files[0]
+	}
+
+	if selection.mode == frontendCanonical {
+		if err := runCanonicalFile(file, selection.capabilities); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	runLegacy(file)
+}
+
+func runLegacy(file string) {
 	if file == "src/main.nil" {
 		info := getProjectInfo()
 		if _, err := os.Stat(info.Entry); err == nil {
@@ -630,13 +670,40 @@ func buildWeb() {
 	fmt.Printf("  • Bytecode bundled: %d bytes in build/web/main.nabc (NABC bytecode, not WebAssembly)\n\n", len(bytecode))
 }
 
-func cmdCheck() {
-	nils := findNilFiles("src")
-	if len(nils) == 0 {
-		nils = findNilFiles(".")
+func cmdCheck(args []string) {
+	selection, err := parseFrontendArgs("alap check", args, -1)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, "Usage: alap check [--canonical|--legacy|--frontend=canonical|legacy] [--capability name]... [files...]")
+		os.Exit(2)
 	}
+	if selection.warning != "" {
+		fmt.Fprintln(os.Stderr, selection.warning)
+	}
+
+	if selection.mode == frontendCanonical {
+		if err := checkCanonicalFiles(selection.files, selection.capabilities); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	files := selection.files
+	if len(files) == 0 {
+		files = findNilFiles("src")
+		if len(files) == 0 {
+			files = findNilFiles(".")
+		}
+	}
+	if !checkLegacyFiles(files) {
+		os.Exit(1)
+	}
+}
+
+func checkLegacyFiles(files []string) bool {
 	ok := true
-	for _, f := range nils {
+	for _, f := range files {
 		src, err := os.ReadFile(f)
 		if err != nil {
 			fmt.Printf("  ✗ %s (read error: %v)\n", f, err)
@@ -670,8 +737,8 @@ func cmdCheck() {
 		fmt.Println("\n✓ Project type-checks OK (0 fatal errors)")
 	} else {
 		fmt.Println("\n✗ Type check failed")
-		os.Exit(1)
 	}
+	return ok
 }
 
 func cmdTest() {

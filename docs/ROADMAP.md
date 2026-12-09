@@ -118,10 +118,17 @@ legacy pipeline by default.
         divergences (`.length`, `.toString`, `tags: []`) instead of hiding them.
   - [x] Strict Alap NABC v1 version check in `Deserialize`; canonical v2 bytes
         are rejected rather than executed under the wrong layout.
-  - [x] Source-level UI bridge slice 1 (`compiler/uibridge`): one component,
-        `@State`, `build()`, a small widget/modifier subset and `onClick`
-        hoisting; unsupported constructs get named `UI_BRIDGE_*` diagnostics.
-        The raw POS/social examples are not yet claimed to pass.
+  - [x] Main CLI opt-in: `alap run/check --canonical` with explicit
+        `--capability` grants and no fallback; canonical
+        `alapc -canonical -out` emits NABC v2 (the legacy path emits v1).
+        Default execution remains legacy.
+  - [x] Source-level UI bridge (`compiler/uibridge`): one component,
+        `@State`, `build()`, a small widget/modifier subset, `onClick`
+        hoisting, `@Entry` metadata policy, `if`/`let` event bodies, and
+        proven rewrites (`toString`→`str`, `.length`→`len`). The shipped POS
+        source now translates and passes canonical `CheckSource`; end-to-end
+        POS rendering is **not** claimed, and social/imports/props remain
+        explicit refusals with named `UI_BRIDGE_*` diagnostics.
   - [ ] Legacy Alap remains default; UI/component extensions still need the
         full bridge. The two pipelines emit incompatible NABC encodings (Alap v1
         little-endian, nilLang v2 big-endian; same magic, different decoders);
@@ -214,7 +221,11 @@ legacy pipeline by default.
         `/.well-known/nilpm.json`, canonical/signed index, artifact serving,
         optional bearer-auth publish, safe names/paths, and client-integration
         tests. Loopback by default; unsigned/HTTP modes warn explicitly.
-  - [ ] A hosted public registry, trust-root distribution/rotation, and
+  - [x] Local trust-root tooling (`alap pm trust init/show/verify/rotate/
+        export-store`): deterministic signed key inventories, pinned-store
+        verification, overlap rotation signed by old and new keys, and
+        `TrustStore` export. Distribution remains out of band.
+  - [ ] A hosted public registry, automatic trust-root distribution, and
         lifecycle hooks. Lifecycle hooks are deliberately not executed; NilPM
         never runs package code.
 - [x] Scheduler reliability: panic recovery, per-task contexts, `SpawnContext`/

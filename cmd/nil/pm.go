@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -38,6 +40,14 @@ Commands:
   list                      List packages in the lockfile
   add <name> [constraint]   Add or update a dependency in the manifest
   remove <name>             Remove a dependency from the manifest
+  trust init --key-id ID --key-file FILE --out TRUST.JSON [--valid-days N]
+  trust show --trust-root TRUST.JSON
+  trust verify --trust-root TRUST.JSON [--signer ID ...] [--trust-store FILE]
+  trust rotate --trust-root TRUST.JSON --old-key-id ID --old-key-file FILE
+               --new-key-id ID --new-key-file FILE --out OUT.JSON [--overlap-days N]
+  trust export-store --trust-root TRUST.JSON --out TRUST-STORE.JSON
+                            Manage local, out-of-band trust roots. No trust
+                            root is ever fetched from a registry.
 
 Safety: package artifacts are only downloaded, hashed, cached, and optionally
 extracted. NilPM never executes package code or lifecycle hooks.
@@ -104,6 +114,8 @@ func runPMWithEnv(env pmEnv, args []string) error {
 		return runAdd(env, args[1:])
 	case "remove":
 		return runRemove(env, args[1:])
+	case "trust":
+		return runTrust(env, args[1:])
 	case "help", "-h", "--help":
 		_, _ = io.WriteString(env.out(), pmUsage)
 		return nil
@@ -456,6 +468,377 @@ func runRemove(env pmEnv, args []string) error {
 	}
 	_, _ = fmt.Fprintf(env.out(), "removed %s\n", name)
 	return nil
+}
+
+const trustUsage = `Usage: alap pm trust <command> [options]
+
+Commands:
+  init --key-id ID --key-file FILE --out TRUST.JSON [--valid-days N]
+        Create a locally signed trust root. --key-file is a base64 raw
+        Ed25519 private key; it is never echoed.
+  show --trust-root TRUST.JSON
+        Print the trust root's keys, windows, revocation state, and signatures.
+  verify --trust-root TRUST.JSON [--signer ID ...] [--trust-store FILE]
+        Verify signatures against a pinned trust store. Without --trust-store
+        only structural validation is performed, and that limitation is
+        reported explicitly.
+  rotate --trust-root TRUST.JSON --old-key-id ID --old-key-file FILE
+         --new-key-id ID --new-key-file FILE --out OUT.JSON [--overlap-days N]
+        Add a new key, keep the old key valid for an overlap, and sign the
+        rotation with both keys.
+  export-store --trust-root TRUST.JSON --out TRUST-STORE.JSON
+        Write the existing TrustStore JSON shape for currently usable keys.
+
+Trust roots are distributed out of band. NilPM never fetches one from a
+registry, and a pinned fingerprint or equivalent trusted channel is still
+required to establish that a root is authentic.
+`
+
+func runTrust(env pmEnv, args []string) error {
+	if len(args) == 0 {
+		return usageErrorf("trust: missing subcommand")
+	}
+	switch args[0] {
+	case "init":
+		return runTrustInit(env, args[1:])
+	case "show":
+		return runTrustShow(env, args[1:])
+	case "verify":
+		return runTrustVerify(env, args[1:])
+	case "rotate":
+		return runTrustRotate(env, args[1:])
+	case "export-store":
+		return runTrustExportStore(env, args[1:])
+	case "help", "-h", "--help":
+		_, _ = io.WriteString(env.out(), trustUsage)
+		return nil
+	default:
+		return usageErrorf("trust: unknown subcommand %q", args[0])
+	}
+}
+
+type repeatedStringFlag []string
+
+func (r *repeatedStringFlag) String() string {
+	return strings.Join(*r, ",")
+}
+
+func (r *repeatedStringFlag) Set(value string) error {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return errors.New("empty value")
+	}
+	*r = append(*r, value)
+	return nil
+}
+
+func runTrustInit(env pmEnv, args []string) error {
+	fs := newPMFlagSet("trust init")
+	keyID := fs.String("key-id", "", "trusted Ed25519 key ID")
+	keyFile := fs.String("key-file", "", "base64 raw Ed25519 private key file")
+	out := fs.String("out", "", "trust-root JSON output path")
+	validDays := fs.Int("valid-days", int(manager.DefaultTrustRootKeyValidity/(24*time.Hour)), "key validity in days")
+	if err := parsePMFlags(fs, args, "trust init"); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*keyID) == "" {
+		return usageErrorf("trust init: --key-id is required")
+	}
+	if strings.TrimSpace(*keyFile) == "" {
+		return usageErrorf("trust init: --key-file is required")
+	}
+	if strings.TrimSpace(*out) == "" {
+		return usageErrorf("trust init: --out is required")
+	}
+	if *validDays <= 0 || *validDays > 36500 {
+		return usageErrorf("trust init: --valid-days must be between 1 and 36500")
+	}
+	if err := manager.ValidateKeyID(*keyID); err != nil {
+		return fmt.Errorf("trust init: %w", err)
+	}
+
+	privateKey, err := loadPrivateKeyFile(*keyFile)
+	if err != nil {
+		return fmt.Errorf("trust init: %w", err)
+	}
+	publicKey, ok := privateKey.Public().(ed25519.PublicKey)
+	if !ok {
+		return errors.New("trust init: private key has no public component")
+	}
+
+	now := env.now().UTC()
+	until := now.Add(time.Duration(*validDays) * 24 * time.Hour)
+	root := &manager.TrustRoot{
+		FormatVersion: 1,
+		GeneratedAt:   now,
+		Keys: []manager.TrustedKey{{
+			ID:         *keyID,
+			PublicKey:  base64.StdEncoding.EncodeToString(publicKey),
+			ValidFrom:  now,
+			ValidUntil: until,
+		}},
+	}
+	signature, err := manager.SignTrustRoot(*keyID, privateKey, root)
+	if err != nil {
+		return fmt.Errorf("trust init: %w", err)
+	}
+	root.Signatures = []string{signature}
+	if err := manager.WriteTrustRootFile(*out, root); err != nil {
+		return fmt.Errorf("trust init: %w", err)
+	}
+	_, _ = fmt.Fprintf(env.out(), "initialized trust root %s (key %s, valid until %s)\n",
+		*out, *keyID, until.Format(time.RFC3339))
+	return nil
+}
+
+func runTrustShow(env pmEnv, args []string) error {
+	fs := newPMFlagSet("trust show")
+	rootPath := fs.String("trust-root", "", "trust-root JSON file")
+	if err := parsePMFlags(fs, args, "trust show"); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*rootPath) == "" {
+		return usageErrorf("trust show: --trust-root is required")
+	}
+
+	root, err := manager.LoadTrustRootFile(*rootPath)
+	if err != nil {
+		return fmt.Errorf("trust show: %w", err)
+	}
+	now := env.now().UTC()
+	keys := append([]manager.TrustedKey(nil), root.Keys...)
+	sort.Slice(keys, func(i, j int) bool { return keys[i].ID < keys[j].ID })
+
+	_, _ = fmt.Fprintf(env.out(), "trust root: %s\n", *rootPath)
+	_, _ = fmt.Fprintf(env.out(), "formatVersion: %d\n", root.FormatVersion)
+	_, _ = fmt.Fprintf(env.out(), "generatedAt: %s\n", root.GeneratedAt.UTC().Format(time.RFC3339))
+	_, _ = fmt.Fprintf(env.out(), "signatures: %d\n", len(root.Signatures))
+	for _, key := range keys {
+		status := "usable"
+		switch {
+		case key.Revoked:
+			status = "revoked"
+		case now.Before(key.ValidFrom):
+			status = "not-yet-valid"
+		case !now.Before(key.ValidUntil):
+			status = "expired"
+		}
+		_, _ = fmt.Fprintf(env.out(), "key %s\n", key.ID)
+		_, _ = fmt.Fprintf(env.out(), "  publicKey: %s\n", key.PublicKey)
+		_, _ = fmt.Fprintf(env.out(), "  validFrom: %s\n", key.ValidFrom.UTC().Format(time.RFC3339))
+		_, _ = fmt.Fprintf(env.out(), "  validUntil: %s\n", key.ValidUntil.UTC().Format(time.RFC3339))
+		_, _ = fmt.Fprintf(env.out(), "  status: %s\n", status)
+	}
+	return nil
+}
+
+func runTrustVerify(env pmEnv, args []string) error {
+	fs := newPMFlagSet("trust verify")
+	rootPath := fs.String("trust-root", "", "trust-root JSON file")
+	trustStorePath := fs.String("trust-store", "", "pinned Ed25519 public keys (JSON)")
+	var signers repeatedStringFlag
+	fs.Var(&signers, "signer", "required signing key ID (repeatable)")
+	if err := parsePMFlags(fs, args, "trust verify"); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*rootPath) == "" {
+		return usageErrorf("trust verify: --trust-root is required")
+	}
+	if strings.TrimSpace(*trustStorePath) == "" && len(signers) > 0 {
+		return usageErrorf("trust verify: --signer requires --trust-store")
+	}
+
+	root, err := manager.LoadTrustRootFile(*rootPath)
+	if err != nil {
+		return fmt.Errorf("trust verify: %w", err)
+	}
+	now := env.now().UTC()
+
+	if strings.TrimSpace(*trustStorePath) == "" {
+		if err := root.Validate(now); err != nil {
+			return fmt.Errorf("trust verify: %w", err)
+		}
+		_, _ = fmt.Fprintln(env.err(), "warning: no --trust-store supplied; trust root structure was validated but signatures were not verified against pinned keys")
+		_, _ = fmt.Fprintf(env.out(), "structurally valid trust root %s (authenticity not established)\n", *rootPath)
+		return nil
+	}
+
+	trustStore, err := loadTrustStoreFile(*trustStorePath)
+	if err != nil {
+		return fmt.Errorf("trust verify: trust store: %w", err)
+	}
+	required := []string(signers)
+	if len(required) == 0 {
+		required = root.UsableKeyIDs(now)
+		if len(required) == 0 {
+			return fmt.Errorf("trust verify: %w", manager.ErrNoUsableTrustKey)
+		}
+	}
+	if err := manager.VerifyTrustRoot(root, required, trustStore, now); err != nil {
+		return fmt.Errorf("trust verify: %w", err)
+	}
+	_, _ = fmt.Fprintf(env.out(), "verified trust root %s with signer(s) %s\n",
+		*rootPath, strings.Join(required, ", "))
+	return nil
+}
+
+func runTrustRotate(env pmEnv, args []string) error {
+	fs := newPMFlagSet("trust rotate")
+	rootPath := fs.String("trust-root", "", "current trust-root JSON file")
+	oldID := fs.String("old-key-id", "", "outgoing signing key ID")
+	oldFile := fs.String("old-key-file", "", "base64 raw outgoing Ed25519 private key file")
+	newID := fs.String("new-key-id", "", "incoming signing key ID")
+	newFile := fs.String("new-key-file", "", "base64 raw incoming Ed25519 private key file")
+	out := fs.String("out", "", "rotated trust-root JSON output path")
+	overlapDays := fs.Int("overlap-days", int(manager.DefaultTrustRootOverlap/(24*time.Hour)), "old-key overlap in days")
+	if err := parsePMFlags(fs, args, "trust rotate"); err != nil {
+		return err
+	}
+	for _, required := range []struct {
+		name  string
+		value string
+	}{
+		{"--trust-root", *rootPath},
+		{"--old-key-id", *oldID},
+		{"--old-key-file", *oldFile},
+		{"--new-key-id", *newID},
+		{"--new-key-file", *newFile},
+		{"--out", *out},
+	} {
+		if strings.TrimSpace(required.value) == "" {
+			return usageErrorf("trust rotate: %s is required", required.name)
+		}
+	}
+	if *overlapDays <= 0 || *overlapDays > 36500 {
+		return usageErrorf("trust rotate: --overlap-days must be between 1 and 36500")
+	}
+
+	current, err := manager.LoadTrustRootFile(*rootPath)
+	if err != nil {
+		return fmt.Errorf("trust rotate: %w", err)
+	}
+	oldKey, err := loadPrivateKeyFile(*oldFile)
+	if err != nil {
+		return fmt.Errorf("trust rotate: old key: %w", err)
+	}
+	newKey, err := loadPrivateKeyFile(*newFile)
+	if err != nil {
+		return fmt.Errorf("trust rotate: new key: %w", err)
+	}
+
+	rotated, err := manager.RotateTrustRootWithWindow(
+		current,
+		*oldID,
+		oldKey,
+		*newID,
+		newKey,
+		env.now().UTC(),
+		time.Duration(*overlapDays)*24*time.Hour,
+		manager.DefaultTrustRootKeyValidity,
+	)
+	if err != nil {
+		return fmt.Errorf("trust rotate: %w", err)
+	}
+	if err := manager.WriteTrustRootFile(*out, rotated); err != nil {
+		return fmt.Errorf("trust rotate: %w", err)
+	}
+	_, _ = fmt.Fprintf(env.out(), "rotated trust root %s -> %s (added key %s, overlap %d day(s))\n",
+		*rootPath, *out, *newID, *overlapDays)
+	return nil
+}
+
+func runTrustExportStore(env pmEnv, args []string) error {
+	fs := newPMFlagSet("trust export-store")
+	rootPath := fs.String("trust-root", "", "trust-root JSON file")
+	out := fs.String("out", "", "trust-store JSON output path")
+	if err := parsePMFlags(fs, args, "trust export-store"); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*rootPath) == "" {
+		return usageErrorf("trust export-store: --trust-root is required")
+	}
+	if strings.TrimSpace(*out) == "" {
+		return usageErrorf("trust export-store: --out is required")
+	}
+
+	root, err := manager.LoadTrustRootFile(*rootPath)
+	if err != nil {
+		return fmt.Errorf("trust export-store: %w", err)
+	}
+	store, err := manager.TrustStoreFromRoot(root, env.now().UTC())
+	if err != nil {
+		return fmt.Errorf("trust export-store: %w", err)
+	}
+
+	keys := make(map[string]string, len(store.KeyIDs()))
+	for _, id := range store.KeyIDs() {
+		publicKey, ok := store.Key(id)
+		if !ok {
+			return fmt.Errorf("trust export-store: key %q disappeared from the store", id)
+		}
+		keys[id] = base64.StdEncoding.EncodeToString(publicKey)
+	}
+	document := struct {
+		Keys map[string]string `json:"keys"`
+	}{Keys: keys}
+	data, err := json.MarshalIndent(document, "", "  ")
+	if err != nil {
+		return fmt.Errorf("trust export-store: %w", err)
+	}
+	data = append(data, '\n')
+	if err := os.WriteFile(*out, data, 0o644); err != nil {
+		return fmt.Errorf("trust export-store: write %s: %w", *out, err)
+	}
+	_, _ = fmt.Fprintf(env.out(), "exported %d usable key(s) to %s\n", len(keys), *out)
+	return nil
+}
+
+// loadPrivateKeyFile reads a base64 raw (64-byte) Ed25519 private key. Errors
+// name the path but never include key material.
+func loadPrivateKeyFile(path string) (ed25519.PrivateKey, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil, errors.New("empty key file path")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("key file %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("key file %s is not a regular file", path)
+	}
+	if info.Size() > 4096 {
+		return nil, fmt.Errorf("key file %s is unexpectedly large", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("key file %s: %w", path, err)
+	}
+	encoded := strings.TrimSpace(string(data))
+	if encoded == "" {
+		return nil, fmt.Errorf("key file %s is empty", path)
+	}
+
+	var keyBytes []byte
+	for _, encoding := range []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	} {
+		if decoded, decodeErr := encoding.DecodeString(encoded); decodeErr == nil {
+			keyBytes = decoded
+			break
+		}
+	}
+	if keyBytes == nil {
+		return nil, fmt.Errorf("key file %s is not valid base64", path)
+	}
+	if len(keyBytes) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("key file %s has %d bytes, want %d",
+			path, len(keyBytes), ed25519.PrivateKeySize)
+	}
+	return ed25519.PrivateKey(keyBytes), nil
 }
 
 func runResolve(env pmEnv, args []string) error {

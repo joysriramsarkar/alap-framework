@@ -46,6 +46,11 @@ alapc -canonical -check file.nil
 alapc -canonical -run   file.nil
 alapc -canonical -run -capability stdout file.nil
 ALAP_CANONICAL_FRONTEND=1 alapc -run file.nil
+
+# The project CLI exposes the same explicit opt-in for run/check.
+alap run   --canonical file.nil
+alap check --canonical file.nil
+alap run   --canonical --capability stdout file.nil
 ```
 
 `compiler/canonical` wraps canonical `frontend`, `compiler`, `capability` and
@@ -66,7 +71,11 @@ Current limits of `-canonical`:
 - `-out` and `-dump` are refused rather than emitting a misleading artifact;
 - legacy Alap UI/component syntax is rejected;
 - `Run` executes the source as written; a `fn main` is only called if the
-  source calls `main()` (or otherwise reaches it at top level).
+  source calls `main()` (or otherwise reaches it at top level). The same rule
+  applies to `alap run --canonical`: it does not append `main();`;
+- `alap check`/`alap run` remain legacy by default; `--canonical` is opt-in and
+  `--legacy` is the explicit (warning) rollback. `alap build` has no canonical
+  opt-in yet.
 
 ### 1.4 What has already been reused
 
@@ -109,7 +118,7 @@ default" names what a user gets without an explicit flag.
 | **Data** | `data/db` re-exports canonical real pools; `data/orm` has a real `database/sql` adapter with Postgres/SQLite/MySQL/MariaDB dialect rendering; `stdlib/database` and the in-memory `data/orm` transaction boundary remain prototypes; `data/migration` has a transactional `SQLRunner` with checksums/locks | Mixed | nilLang for pools/contracts; Alap only for modules canonical does not own | SQLite is tested, PostgreSQL/MySQL live CI exists; MySQL DDL atomicity is server-limited. `data/migration` remains an Alap module, not canonical NilLang. Do not present the prototype ORM transaction boundary or embedded DB as canonical. |
 | **Platform adapters** | `platform/{android,ios,linux,onuron,web}`; `platform/onuron/{nilbus,nilhal,nilui}` are local simulations | Alap | Alap owns adapters; nilLang/OnuronOS own runtime, ABI and service contracts | Adapters consume Alap NABC v1 today. They must consume canonical bytecode/ABI and target real `nilrt`/`nilbus`/`nilhal`, not local shims. Device/build validation is still pending. |
 | **Packaging / `.nilax`** | Alap `platform/onuron/nilax.go`: legacy gzip tar with `MANIFEST` (`format: "nilax-1"`) + Ed25519 `SIGNATURE`; `platform/onuron/canonical.go`: canonical NilLang ZIP producer/reader/importer via `nilLang/pkg/bundle` | Legacy `PackageNilax`; canonical bridge is opt-in | nilLang owns the package format (nilLang ADR 0003); Alap is a producer/consumer | Canonical ZIP (`manifest.json` + `bytecode/main.nabc`) is produced by `PackageCanonicalNilax`/`PackageCanonicalProject`, read/verified by `ReadCanonicalNilax`/`VerifyCanonicalNilax`, and legacy archives can be imported safely with `ImportLegacyNilax`. Legacy remains import-only. CLI default packaging and the UI-IR `.nilax` JSON naming issue in §6 are still open. |
-| **CLI / language tooling** | `cmd/nil` (`alap`), `cmd/nilc` (`alapc`), `cmd/nills`; canonical `nil`, `nilc`, `nil-lsp` | Alap binaries, legacy check/fmt/lsp/repl | nilLang for language tooling; Alap for application commands | `alapc -canonical` exists. `alap check/fmt/lsp/repl` still use Alap packages. Each either delegates to canonical or is renamed so it cannot be mistaken for canonical. |
+| **CLI / language tooling** | `cmd/nil` (`alap`), `cmd/nilc` (`alapc`), `cmd/nills`; canonical `nil`, `nilc`, `nil-lsp` | Alap binaries, legacy check/fmt/lsp/repl | nilLang for language tooling; Alap for application commands | `alapc -canonical` exists, and `alap run/check --canonical` now opt in to canonical NilLang. `alap check/fmt/lsp/repl` still default to Alap packages; `alap build` has no canonical mode. Each either delegates to canonical or is renamed so it cannot be mistaken for canonical. |
 | **Runtime ABI / services (`nilrt`, `nilbus`, `nilhal`)** | Canonical C runtime under `nilLang/runtime/core` and canonical Go VM; Alap `runtime/vm` claims `nilrt`; local `platform/onuron/nilbus`, `nilhal`, `nilui` | Alap local shims | nilLang / OnuronOS define runtime and ABI; Alap consumes | No stable C ABI in Alap. Local shims are not verified against a real Onuron host. ABI version reporting and real-service tests are missing. |
 
 ---
@@ -448,6 +457,9 @@ current behavior.
 - [x] `Options.Capabilities` pre-enables grants in the canonical checker.
 - [x] `GrantChecker` is installed on canonical `Run`; a missing grant returns a
       typed `*capability.DeniedError` (E0201), not a silent no-op.
+- [x] `alap run --canonical --capability <name>` forwards repeatable, ordered
+      grants to `Options.Capabilities`; without it canonical execution remains
+      fail-closed, and legacy selection rejects `--capability`.
 - [x] Tests pin both the grant (`stdout`) and the refusal (no grant).
 - [ ] Indirect calls are still ungated in canonical NilLang
       (`let f = writeFile; f(...)`); this is a documented language limitation,
@@ -481,11 +493,14 @@ current behavior.
 ### UI bridge
 
 - [~] Legacy `component`/`build()` is accepted as compatibility input and
-      lowered by a versioned bridge. Slice 1 (`compiler/uibridge`) translates one
-      component, `@State`, a single `build()` tree from a small widget/modifier
-      subset, and `onClick` handlers to canonical source; `@Entry`, props,
-      imports, lifecycle/methods, complex expressions, and unsupported widgets
-      are explicit refusals. Full POS/social convergence is not claimed.
+      lowered by a versioned bridge. Slice 2 (`compiler/uibridge`) translates
+      one component, `@State`, a single `build()` tree from a widget/modifier
+      subset, `onClick` handlers, `if`/`let` event bodies, and proven
+      `toString`→`str`/`.length`→`len` rewrites. `@Entry` is accepted only as
+      explicit metadata (`AllowEntry` warning); imports, props,
+      lifecycle/methods, loops, and unsupported widgets are explicit refusals.
+      The shipped POS source translates, passes canonical `CheckSource`, and
+      lowers; end-to-end POS rendering is not claimed.
 - [ ] Canonical `component`/`render` is the long-term syntax; the bridge does
       not add new canonical grammar.
 - [ ] Props, state, events, slots, keys, lifecycle and disposal survive the
@@ -576,6 +591,9 @@ canonical rejection execute on the Alap VM.
 - Canonical frontend/wrappers: `compiler/canonical/canonical.go`.
 - CLI opt-in: `cmd/nilc/main.go` (`-canonical`, `-legacy`, `-capability`,
   `ALAP_CANONICAL_FRONTEND`, `ALAP_LEGACY_FRONTEND`).
+- Project CLI opt-in: `cmd/nil/frontend.go` (`alap run --canonical`,
+  `alap check --canonical`, `--frontend=canonical|legacy`, explicit
+  `--legacy` warning), covered by `cmd/nil/frontend_test.go`.
 - Legacy pipeline: `compiler/{lexer,parser,types,codegen}`, `runtime/vm`.
 - Reuse already landed: `web/forms`, `data/db`, `web/router` `ResponseBody`.
 - Canonical sources: `../nilLang/compiler/frontend`,

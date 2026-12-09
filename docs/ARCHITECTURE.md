@@ -115,7 +115,7 @@ snippets, plus `:` commands.
 | `ui/render` | Software rasteriser (`Canvas`, `DrawRect`, `DrawRoundedRect`, gradients, hex colour parsing), a `Renderer` abstraction with a reference `SoftwareRenderer`, `PaintTree` for painting a laid-out widget tree, and `BuildDisplayList`/`RenderDisplayList` for the software→display-list adapter. |
 | `ui/a11y` | Accessibility semantics groundwork: node extraction, role inference/overrides, validation (IDs, headings, focus links/cycles), deterministic focus traversal, action dispatcher, bounded live-region announcements, and a backend-independent `Bridge` key/event loop with batched `Sink` delivery. No native platform screen-reader bridge yet. |
 | `ui/bridge` | Render-tree interoperability: bidirectional `engine.WidgetNode` ↔ canonical NilLang `VNode`, stable JSON, depth/node/size bounds, cycle detection. Render-tree bridge only; it does not compile legacy `component/build` syntax. |
-| `compiler/uibridge` | Slice-1 source-level bridge: documented legacy `component`/`@State`/`build()` widget subset → canonical NilLang `component/state/render/on` source, with named `UI_BRIDGE_*` refusals. Not full POS/social convergence. |
+| `compiler/uibridge` | Source-level bridge slice 2: documented legacy `component`/`@State`/`build()` widget subset → canonical NilLang `component/state/render/on` source, with `@Entry` metadata policy, `if`/`let` event bodies, `toString`→`str`, `.length`→`len`, and named `UI_BRIDGE_*` refusals. Shipped POS source translates and canonical-checks; end-to-end POS rendering is not claimed. |
 | `ui/theme` | `LightTheme()` / `DarkTheme()` colour palettes and tokens. |
 | `ui/widgets` | Legacy builders (`Column`, `Row`, `Text`, `Button`, `TextInput`, `Image`, `Card`, `Divider`, `Spacer`, `Switch`) plus canonical NilLang builders (`Page`, `Navigation`, `Table`/`DataGrid`, `Form`, `MetricCard`/`Dashboard`, `Modal`, `SplitPane`, `ProductCard`, `NumberInput`, `Badge`, `Tabs`, `DatePicker`, `CartLineItem`, `CartPanel`, `ReceiptPreview`) and `ValidateTree` parity checks. |
 | `examples/pos/engine` | Reference POS app rendered by `ui/engine`/`ui/layout`/`ui/render`: integer-minor-unit catalog/cart/tax/receipt, deterministic HTML and software frames. |
@@ -175,8 +175,14 @@ stripping, and a cross-process artifact-cache lock are implemented client-side.
 the same wire formats: discovery, canonical/signed index, artifact serving, and
 an optional bearer-auth publish endpoint. It is loopback-first, warns on
 unsigned/HTTP/unauthenticated modes, and never extracts or executes artifacts.
-A hosted public registry, trust-root distribution/rotation, and lifecycle hooks
-remain unimplemented; hooks are deliberately never executed.
+
+`pkg/manager/trustroot.go` adds local trust-root files: deterministic canonical
+bytes, detached Ed25519 signatures over the key inventory, pinned-store
+verification, old/new overlap rotation, and `TrustStore` export. `alap pm trust`
+exposes this locally and never fetches a trust root. A hosted public registry,
+automatic trust-root distribution, and lifecycle hooks remain unimplemented;
+hooks are deliberately never executed, and trust-root authenticity still depends
+on an out-of-band pinned fingerprint or equivalent channel.
 
 ---
 

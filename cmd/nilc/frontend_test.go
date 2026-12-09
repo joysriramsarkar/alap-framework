@@ -126,10 +126,9 @@ func TestSelectCanonicalActionRefusesLegacyOnlyOutputs(t *testing.T) {
 			wantErr: "does not expose legacy NABC disassembly",
 		},
 		{
-			name:    "explicit out is refused instead of silently writing NABC",
+			name:    "explicit out emits canonical NABC v2",
 			outFile: "program.nabc",
-			want:    canonicalCheck,
-			wantErr: "not silently emitted in NABC format",
+			want:    canonicalEmit,
 		},
 		{
 			name:  "check is honored",
