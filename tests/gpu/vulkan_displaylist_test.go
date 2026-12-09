@@ -49,7 +49,6 @@ func TestVulkanDisplayList(t *testing.T) {
 	glslang := findGlslang(t)
 	shaders := compileShaders(t, glslang)
 	exe := buildDisplayListProbe(t, tc)
-
 	dir := t.TempDir()
 	atlas := buildFontAtlas(t)
 	atlasPath := filepath.Join(dir, "frame.atlas")
@@ -67,7 +66,7 @@ func TestVulkanDisplayList(t *testing.T) {
 	glyphs := writeDisplayList(t, spec, atlasPath, texturePath, atlas, testDisplayList(t))
 	code, output := runProbe(t, exe, spec,
 		shaders.vert, shaders.frag, shaders.textVert, shaders.textFrag,
-		shaders.imageFrag, raw)
+		shaders.imageVert, shaders.imageFrag, raw)
 	if code == skipExitCode {
 		t.Skipf("Vulkan runtime unavailable: %s", strings.TrimSpace(output))
 	}
@@ -95,12 +94,14 @@ func TestVulkanDisplayList(t *testing.T) {
 	assertPixel(t, pixels, canvasW, 32, 44, "f0f010ff")  // button surface
 	assertPixel(t, pixels, canvasW, 120, 80, "102030ff") // far background
 
-	// Checkerboard RGBA texture drawn at (24,28) size 16x8. Each 4x4 texel
-	// quadrant maps to an 8x4 screen quadrant with nearest filtering.
-	assertPixel(t, pixels, canvasW, 24, 28, "ff0000ff") // red
-	assertPixel(t, pixels, canvasW, 32, 28, "0000ffff") // blue
-	assertPixel(t, pixels, canvasW, 24, 32, "00ff00ff") // green
-	assertPixel(t, pixels, canvasW, 32, 32, "ffff00ff") // yellow
+	// Checkerboard RGBA texture drawn at (24,28) size 16x8 with a 4px
+	// rounded-corner SDF. The top-left corner is discarded; edge/centre
+	// pixels remain textured.
+	assertPixel(t, pixels, canvasW, 24, 28, "102030ff") // rounded corner outside SDF
+	assertPixel(t, pixels, canvasW, 27, 30, "ff0000ff") // inside top-left red
+	assertPixel(t, pixels, canvasW, 32, 28, "0000ffff") // top-right blue
+	assertPixel(t, pixels, canvasW, 24, 32, "00ff00ff") // left-edge green
+	assertPixel(t, pixels, canvasW, 32, 32, "ffff00ff") // centre/bottom-right yellow
 
 	// The text region has no rectangles. Its expected pixels are composited
 	// from the same TTF atlas and the same per-glyph quads the GPU received.
@@ -125,7 +126,7 @@ func TestVulkanDisplayList(t *testing.T) {
 		}
 		code, output := runProbe(t, exe, spec,
 			shaders.vert, shaders.frag, shaders.textVert, shaders.textFrag,
-			shaders.imageFrag, raw)
+			shaders.imageVert, shaders.imageFrag, raw)
 		if code == skipExitCode {
 			t.Skipf("Vulkan runtime unavailable: %s", strings.TrimSpace(output))
 		}
@@ -149,7 +150,7 @@ func TestVulkanDisplayList(t *testing.T) {
 		}
 		code, output := runProbe(t, exe, bad,
 			shaders.vert, shaders.frag, shaders.textVert, shaders.textFrag,
-			shaders.imageFrag, filepath.Join(t.TempDir(), "bad.rgba"))
+			shaders.imageVert, shaders.imageFrag, filepath.Join(t.TempDir(), "bad.rgba"))
 		if code == skipExitCode {
 			t.Skipf("Vulkan runtime unavailable: %s", strings.TrimSpace(output))
 		}
@@ -410,7 +411,7 @@ func writeDisplayList(t *testing.T, path, atlasPath, texturePath string, atlas *
 				cmd.X, cmd.Y, cmd.W, cmd.H, cmd.R, cmd.G, cmd.B, cmd.A)
 		case "image":
 			images++
-			fmt.Fprintf(&builder, "image %g %g %g %g %d %d %d %d\n",
+			fmt.Fprintf(&builder, "image %g %g %g %g %d %d %d %d 4\n",
 				cmd.X, cmd.Y, cmd.W, cmd.H, cmd.R, cmd.G, cmd.B, cmd.A)
 		case "text":
 			texts++
@@ -568,6 +569,7 @@ type shaderSet struct {
 	frag      string
 	textVert  string
 	textFrag  string
+	imageVert string
 	imageFrag string
 }
 
@@ -584,6 +586,7 @@ func compileShaders(t *testing.T, glslang string) shaderSet {
 		{name: "frag", source: shaderPath(t, "rect.frag"), output: filepath.Join(dir, "rect.frag.spv")},
 		{name: "textVert", source: shaderPath(t, "text.vert"), output: filepath.Join(dir, "text.vert.spv")},
 		{name: "textFrag", source: shaderPath(t, "text.frag"), output: filepath.Join(dir, "text.frag.spv")},
+		{name: "imageVert", source: shaderPath(t, "image.vert"), output: filepath.Join(dir, "image.vert.spv")},
 		{name: "imageFrag", source: shaderPath(t, "image.frag"), output: filepath.Join(dir, "image.frag.spv")},
 	}
 
@@ -606,6 +609,8 @@ func compileShaders(t *testing.T, glslang string) shaderSet {
 			set.textVert = job.output
 		case "textFrag":
 			set.textFrag = job.output
+		case "imageVert":
+			set.imageVert = job.output
 		case "imageFrag":
 			set.imageFrag = job.output
 		}

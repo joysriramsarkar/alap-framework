@@ -23,14 +23,14 @@ shader-based display-list renderer that consumes `render.BuildDisplayList`
 output (vertex/fragment SPIR-V, `vkCreateGraphicsPipelines`, `vkCmdDraw`,
 offscreen readback), including a textured TTF/Unicode glyph-atlas text
 pipeline (`gofont/goregular`, anti-aliased R8 atlas, per-glyph UV quads,
-sampler/descriptor set) and an RGBA image-texture pipeline, against lavapipe in
-CI. A bounded **XCB surface + swapchain present** proof in `tests/gpu/swapchain`
+sampler/descriptor set) and an RGBA image-texture pipeline with shader-side
+rounded-rectangle SDF clipping, against lavapipe in CI. A bounded **XCB surface +
+swapchain present** proof in `tests/gpu/swapchain`
 creates a real XCB window, `VkSurfaceKHR` (`VK_KHR_xcb_surface`), and
-`VkSwapchainKHR`
-(`VK_KHR_swapchain`) and performs one acquire/clear/present; it does not read
-back presented window pixels, render UI/text, or act as a full compositor.
-OpenType shaping/complex-script text, image pipeline, and Metal backend remain
-future work.
+`VkSwapchainKHR` (`VK_KHR_swapchain`) and performs one acquire/clear/present; it
+does not read back presented window pixels, render UI/text, or act as a full
+compositor. OpenType shaping/complex-script text, a general clipping-stack/UI
+compositor, and the Metal backend remain future work.
 
 ## Widget tree
 

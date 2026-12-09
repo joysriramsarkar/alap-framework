@@ -45,7 +45,8 @@ This is a real programmable graphics renderer driven by Alap's actual
 
 - **solid rectangles** — flat-coloured vertex quads;
 - **text** — anti-aliased TTF glyph quads sampled from an R8 glyph atlas;
-- **images** — RGBA texture quads sampled through a second sampler/descriptor.
+- **images** — RGBA texture quads sampled through a second sampler/descriptor,
+  with shader-side rounded-rectangle SDF clipping.
 
 ```text
 engine.WidgetNode tree
@@ -72,6 +73,9 @@ Real objects/calls used:
 - `vkCreatePipelineLayout` and `vkCreateGraphicsPipelines` with vertex input,
   triangle-list assembly, dynamic viewport/scissor, fill rasterisation, alpha
   blending, and per-texture descriptor sets.
+- The image pipeline carries local/size/radius vertex attributes and discards
+  fragments outside a rounded-rectangle signed-distance field; this is
+  shader-side clipping, not a pre-baked alpha mask.
 - Host-visible vertex buffers containing two triangles per clipped rectangle,
   glyph, and image.
 - `vkCreateImage` for an `R8_UNORM` glyph atlas and an
@@ -121,10 +125,11 @@ The test skips cleanly when `glslangValidator` is unavailable. CI installs
   no hinting, no subpixel antialiasing, and no line layout/wrapping. The
   bundled Go fonts expose no nonzero kern pairs, so kern application is
   implemented but not demonstrated with a nonzero pair.
-- **Rounded corners and clipping stacks are not implemented.** Image quads are
-  axis-aligned rectangles with a single RGBA texture; the canonical display
-  list has no image payload yet, so the image command is appended by the test.
-  Rectangles are solid and opaque; glyph quads are clipped to their
+- **Rounded corners are geometry-clipped but not anti-aliased.** The image
+  fragment shader discards fragments outside a rounded-rectangle SDF, so the
+  corner edge is hard/aliased. Image quads are axis-aligned rectangles with a
+  single RGBA texture; the canonical display list has no image payload yet, so
+  the image command is appended by the test. Glyph quads are clipped to their
   display-list bounds. There is no UI compositor.
 - **No Metal backend and no Metal code path.** macOS/Metal is out of scope for
   these proofs.

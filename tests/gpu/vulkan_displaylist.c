@@ -22,7 +22,7 @@
  *   atlas <atlas-width> <atlas-height> <path-to-r8-atlas>
  *   texture <width> <height> <path-to-rgba8-texture>
  *   rect <x> <y> <w> <h> <r> <g> <b> <a>
- *   image <x> <y> <w> <h> <r> <g> <b> <a>
+ *   image <x> <y> <w> <h> <r> <g> <b> <a> [radius]
  *   glyph <x> <y> <w> <h> <r> <g> <b> <a> <u0> <v0> <u1> <v1>
  *   # comment
  *
@@ -74,6 +74,7 @@ typedef struct {
 typedef struct {
     double x, y, w, h;
     unsigned r, g, b, a;
+    double radius;
 } ImageQuad;
 
 typedef struct {
@@ -113,6 +114,15 @@ typedef struct {
     float uv[2];
     float color[4];
 } TextVertex;
+
+typedef struct {
+    float position[2];
+    float uv[2];
+    float color[4];
+    float local[2];
+    float size[2];
+    float radius;
+} ImageVertex;
 
 typedef struct {
     VkInstance instance;
@@ -169,6 +179,7 @@ typedef struct {
     const char *frag_path;
     const char *text_vert_path;
     const char *text_frag_path;
+    const char *image_vert_path;
     const char *image_frag_path;
 } Context;
 
@@ -349,20 +360,29 @@ static int parse_scene(const char *path, Scene *scene)
                 return 0;
             }
             image = &scene->images[scene->image_count];
-            if (sscanf(line, "image %lf %lf %lf %lf %u %u %u %u", &image->x,
-                       &image->y, &image->w, &image->h, &image->r, &image->g,
-                       &image->b, &image->a) != 8) {
-                fprintf(stderr,
-                        "vulkan-error: line %d: image needs x y w h r g b a\n",
-                        line_number);
-                fclose(file);
-                return 0;
+            {
+                int matched = sscanf(line,
+                                     "image %lf %lf %lf %lf %u %u %u %u %lf",
+                                     &image->x, &image->y, &image->w,
+                                     &image->h, &image->r, &image->g,
+                                     &image->b, &image->a, &image->radius);
+                if (matched == 8) {
+                    image->radius = 0.0;
+                } else if (matched != 9) {
+                    fprintf(stderr,
+                            "vulkan-error: line %d: image needs x y w h r g b "
+                            "a [radius]\n",
+                            line_number);
+                    fclose(file);
+                    return 0;
+                }
             }
             if (image->w <= 0.0 || image->h <= 0.0 || image->r > 255u ||
-                image->g > 255u || image->b > 255u || image->a > 255u) {
+                image->g > 255u || image->b > 255u || image->a > 255u ||
+                image->radius < 0.0) {
                 fprintf(stderr,
-                        "vulkan-error: line %d: image bounds/colour are "
-                        "invalid\n",
+                        "vulkan-error: line %d: image bounds/colour/radius "
+                        "are invalid\n",
                         line_number);
                 fclose(file);
                 return 0;
@@ -562,9 +582,9 @@ static TextVertex *build_glyph_vertices(const Scene *scene, uint32_t *out_count)
 }
 
 /* Build two triangles per visible image quad, UV 0..1 over the RGBA texture. */
-static TextVertex *build_image_vertices(const Scene *scene, uint32_t *out_count)
+static ImageVertex *build_image_vertices(const Scene *scene, uint32_t *out_count)
 {
-    TextVertex *vertices;
+    ImageVertex *vertices;
     uint32_t count = 0;
 
     *out_count = 0;
@@ -592,6 +612,7 @@ static TextVertex *build_image_vertices(const Scene *scene, uint32_t *out_count)
         float colour[4];
         float corners[4][2];
         float uvs[4][2];
+        float locals[4][2];
 
         if (cx1 <= cx0 || cy1 <= cy0 || image->a == 0u) {
             continue;
@@ -625,15 +646,29 @@ static TextVertex *build_image_vertices(const Scene *scene, uint32_t *out_count)
         uvs[3][0] = (float)u1;
         uvs[3][1] = (float)v1;
 
+        locals[0][0] = (float)(cx0 - dx0);
+        locals[0][1] = (float)(cy0 - dy0);
+        locals[1][0] = (float)(cx1 - dx0);
+        locals[1][1] = locals[0][1];
+        locals[2][0] = locals[0][0];
+        locals[2][1] = (float)(cy1 - dy0);
+        locals[3][0] = locals[1][0];
+        locals[3][1] = locals[2][1];
+
         {
             const int order[6] = {0, 1, 2, 1, 3, 2};
             for (int v = 0; v < 6; v++) {
-                TextVertex *vertex = &vertices[count++];
+                ImageVertex *vertex = &vertices[count++];
                 vertex->position[0] = corners[order[v]][0];
                 vertex->position[1] = corners[order[v]][1];
                 vertex->uv[0] = uvs[order[v]][0];
                 vertex->uv[1] = uvs[order[v]][1];
                 memcpy(vertex->color, colour, sizeof(colour));
+                vertex->local[0] = locals[order[v]][0];
+                vertex->local[1] = locals[order[v]][1];
+                vertex->size[0] = (float)image->w;
+                vertex->size[1] = (float)image->h;
+                vertex->radius = (float)image->radius;
             }
         }
     }
@@ -985,9 +1020,9 @@ static int create_text_pipeline(Context *ctx)
 static int create_image_pipeline(Context *ctx)
 {
     VkVertexInputBindingDescription binding;
-    VkVertexInputAttributeDescription attributes[3];
+    VkVertexInputAttributeDescription attributes[6];
 
-    if (!create_shader_module(ctx->device, ctx->text_vert_path,
+    if (!create_shader_module(ctx->device, ctx->image_vert_path,
                               &ctx->image_vert_module) ||
         !create_shader_module(ctx->device, ctx->image_frag_path,
                               &ctx->image_frag_module)) {
@@ -996,27 +1031,39 @@ static int create_image_pipeline(Context *ctx)
 
     memset(&binding, 0, sizeof(binding));
     binding.binding = 0;
-    binding.stride = sizeof(TextVertex);
+    binding.stride = sizeof(ImageVertex);
     binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
     memset(attributes, 0, sizeof(attributes));
     attributes[0].location = 0;
     attributes[0].binding = 0;
     attributes[0].format = VK_FORMAT_R32G32_SFLOAT;
-    attributes[0].offset = offsetof(TextVertex, position);
+    attributes[0].offset = offsetof(ImageVertex, position);
     attributes[1].location = 1;
     attributes[1].binding = 0;
     attributes[1].format = VK_FORMAT_R32G32_SFLOAT;
-    attributes[1].offset = offsetof(TextVertex, uv);
+    attributes[1].offset = offsetof(ImageVertex, uv);
     attributes[2].location = 2;
     attributes[2].binding = 0;
     attributes[2].format = VK_FORMAT_R32G32B32A32_SFLOAT;
-    attributes[2].offset = offsetof(TextVertex, color);
+    attributes[2].offset = offsetof(ImageVertex, color);
+    attributes[3].location = 3;
+    attributes[3].binding = 0;
+    attributes[3].format = VK_FORMAT_R32G32_SFLOAT;
+    attributes[3].offset = offsetof(ImageVertex, local);
+    attributes[4].location = 4;
+    attributes[4].binding = 0;
+    attributes[4].format = VK_FORMAT_R32G32_SFLOAT;
+    attributes[4].offset = offsetof(ImageVertex, size);
+    attributes[5].location = 5;
+    attributes[5].binding = 0;
+    attributes[5].format = VK_FORMAT_R32_SFLOAT;
+    attributes[5].offset = offsetof(ImageVertex, radius);
 
     return create_graphics_pipeline(ctx, ctx->image_vert_module,
                                     ctx->image_frag_module,
                                     ctx->text_pipeline_layout, &binding,
-                                    attributes, 3, &ctx->image_pipeline);
+                                    attributes, 6, &ctx->image_pipeline);
 }
 
 static int create_buffer(Context *ctx, VkDeviceSize size, VkBufferUsageFlags usage,
@@ -1564,7 +1611,7 @@ int main(int argc, char **argv)
     Context ctx;
     RectVertex *rect_vertices = NULL;
     TextVertex *text_vertices = NULL;
-    TextVertex *image_vertices = NULL;
+    ImageVertex *image_vertices = NULL;
     uint32_t rect_vertex_count = 0;
     uint32_t text_vertex_count = 0;
     uint32_t image_vertex_count = 0;
@@ -1605,22 +1652,24 @@ int main(int argc, char **argv)
     int rc = 1;
     FILE *out_file = NULL;
 
-    if (argc != 8) {
+    if (argc != 9) {
         fprintf(stderr,
                 "vulkan-error: usage: %s <display-list> <vert.spv> <frag.spv> "
-                "<text-vert.spv> <text-frag.spv> <image-frag.spv> <out.rgba>\n",
+                "<text-vert.spv> <text-frag.spv> <image-vert.spv> "
+                "<image-frag.spv> <out.rgba>\n",
                 argv[0]);
         return 1;
     }
     display_list_path = argv[1];
-    output_path = argv[7];
+    output_path = argv[8];
 
     memset(&ctx, 0, sizeof(ctx));
     ctx.vert_path = argv[2];
     ctx.frag_path = argv[3];
     ctx.text_vert_path = argv[4];
     ctx.text_frag_path = argv[5];
-    ctx.image_frag_path = argv[6];
+    ctx.image_vert_path = argv[6];
+    ctx.image_frag_path = argv[7];
 
     if (!parse_scene(display_list_path, &scene)) {
         return 1;
@@ -1986,7 +2035,7 @@ int main(int argc, char **argv)
         }
         if (!create_buffer(&ctx,
                            (VkDeviceSize)image_vertex_count *
-                               sizeof(TextVertex),
+                               sizeof(ImageVertex),
                            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
                            &ctx.image_vertex_buffer, &ctx.image_vertex_memory,
                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
@@ -2002,7 +2051,7 @@ int main(int argc, char **argv)
             goto cleanup;
         }
         memcpy(ctx.mapped, image_vertices,
-               (size_t)image_vertex_count * sizeof(TextVertex));
+               (size_t)image_vertex_count * sizeof(ImageVertex));
         vkUnmapMemory(ctx.device, ctx.image_vertex_memory);
         ctx.mapped = NULL;
     }

@@ -43,7 +43,9 @@ jobs:
             vulkan-tools \
             libxcb1-dev \
             libxcb-icccm4-dev \
-            xvfb
+            xvfb \
+            x11-xkb-utils \
+            xauth
 
       - name: Show Vulkan and X11 environment
         run: |

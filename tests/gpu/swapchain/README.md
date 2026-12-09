@@ -83,7 +83,8 @@ The test:
 - skips cleanly if `cc`, the Vulkan headers, the Vulkan loader, the XCB
   headers, the XCB library, or `DISPLAY` is unavailable;
 - compiles the probe with `cc -O2 -std=c11` (plus `-I` flags) and links it
-  with `-lxcb` and `-l:libvulkan.so.1` (falling back to `-lvulkan`);
+  with `-lxcb` (falling back to `-l:libxcb.so.1`) and the Vulkan loader
+  (`-lvulkan`, falling back to `-l:libvulkan.so.1`);
 - runs it with 30 second build/run timeouts;
 - honors `ALAP_VULKAN_INCLUDE`, `ALAP_XCB_INCLUDE`, `VK_ICD_FILENAMES`, and
   `VK_DRIVER_FILES`, preferring lavapipe when no ICD is already configured;
@@ -126,8 +127,8 @@ test tries `-lvulkan` first and then `-l:libvulkan.so.1`.
 ## CI
 
 `.github/workflows/gpu-swapchain.yml` runs on Ubuntu, installs `libvulkan-dev`,
-`mesa-vulkan-drivers`, `vulkan-tools`, `libxcb1-dev`, `libxcb-icccm4-dev`, and
-`xvfb`, then runs:
+`mesa-vulkan-drivers`, `vulkan-tools`, `libxcb1-dev`, `libxcb-icccm4-dev`,
+`xvfb`, `x11-xkb-utils`, and `xauth`, then runs:
 
 ```bash
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
