@@ -73,9 +73,13 @@ in the `nilLang` repository. Alap should therefore:
       `Canvas` API preserved.
   - [~] GPU: real **offscreen Vulkan** API proof (`tests/gpu`, CI against
         lavapipe) covering instance/device/render pass/`vkCmdClearAttachments`/
-        image-to-buffer readback and pixel validation. No swapchain/window
-        presenter, shaders, text/UI pipelines, or Metal backend yet; this is not
-        a full GPU renderer and makes no hardware/real-GPU claim.
+        image-to-buffer readback and pixel validation, plus a **shader
+        graphics-pipeline display-list renderer** that consumes
+        `ui/render.BuildDisplayList` output (`vkCreateGraphicsPipelines`,
+        vertex/fragment SPIR-V, `vkCmdDraw`, readback checksum/pixel tests).
+        Still no surface/swapchain/window presenter, text/font/texture
+        pipeline, or Metal backend; this is not a full GPU renderer and makes
+        no hardware/real-GPU claim.
   - [x] `render.PaintTree`: reference tree walker for canvas, buttons, inputs,
         images, dividers, badges, text alignment, invisible/zero-bounds nodes,
         and cycle-safe traversal.

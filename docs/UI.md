@@ -17,10 +17,13 @@ engine.WidgetNode tree ──► ui/layout.ComputeLayout ──► bounds on eve
 ```
 
 The engine is backend independent. The software rasteriser and HTML projection
-are reference backends. A real **offscreen Vulkan** proof lives in `tests/gpu`
-(instance/device/render pass/clear-attachments/readback against lavapipe in
-CI); it is not a swapchain/window presenter, shader/UI pipeline, or Metal
-backend. GPU/Vulkan/Metal UI renderers remain future work.
+are reference backends. A real **offscreen Vulkan** proof lives in `tests/gpu`:
+an API path (instance/device/render pass/clear-attachments/readback) and a
+shader-based display-list renderer that consumes `render.BuildDisplayList`
+output (vertex/fragment SPIR-V, `vkCreateGraphicsPipelines`, `vkCmdDraw`,
+offscreen readback) against lavapipe in CI. It is not a swapchain/window
+presenter, text/font/texture pipeline, or Metal backend; GPU/Vulkan/Metal UI
+renderers remain future work.
 
 ## Widget tree
 
@@ -100,7 +103,9 @@ Two reference backends are provided:
 - `render.BuildDisplayList(node, opts)` — the software-to-display-list adapter:
   it records the same tree walk as canonical NilLang `nilui/render` commands
   (rect/text), and `render.RenderDisplayList` executes them on a deterministic
-  software surface. This is **not** a Vulkan/Metal backend.
+  software surface. The offscreen Vulkan proof (`tests/gpu`) consumes its rect
+  commands through a real shader pipeline; this is **not** a Vulkan/Metal UI
+  backend.
 
 ```go
 r := render.NewSoftwareRenderer()

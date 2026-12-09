@@ -34,18 +34,19 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Install Vulkan headers, loader, and lavapipe
+      - name: Install Vulkan headers, loader, lavapipe, and glslang
         run: |
           sudo apt-get update
-          sudo apt-get install -y libvulkan-dev mesa-vulkan-drivers vulkan-tools
+          sudo apt-get install -y libvulkan-dev mesa-vulkan-drivers vulkan-tools glslang-tools
 
-      - name: Show Vulkan environment
+      - name: Show Vulkan and shader environment
         run: |
           ls -l /usr/share/vulkan/icd.d/
           test -f /usr/share/vulkan/icd.d/lvp_icd.json
           vulkaninfo --summary || true
+          glslangValidator --version
 
-      - name: Run offscreen Vulkan proof
+      - name: Run offscreen Vulkan proofs
         env:
           VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
           VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
