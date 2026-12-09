@@ -28,6 +28,14 @@ component UnusedBadge {
     }
 }
 
+component Decorated {
+    @Prop title: String
+
+    build() {
+        Text(title)
+    }
+}
+
 @Entry
 @Component
 component Slice3App {
@@ -36,6 +44,7 @@ component Slice3App {
     build() {
         Column {
             Greeting("Joy")
+            Decorated("Slice 3")
 
             ScrollView {
                 Text("Count: " + count.toString())
