@@ -166,9 +166,11 @@ constraints, a signed registry-index format with transitive resolution,
 Ed25519 trust stores, and safe tar.gz extraction/atomic package installation.
 `alap pm` now exposes `install --locked`, `sync`, `verify`, `resolve`, `list`,
 `add` and `remove`; `resolve` uses a bounded backtracking solver and can verify a
-signed index against a supplied Ed25519 trust store. Public registry
-discovery/authentication, trust-root distribution/rotation, lifecycle hooks and
-cross-process cache locking are still pending.
+signed index against a supplied Ed25519 trust store. Opt-in registry discovery
+(`--discover`), bearer/basic/custom-header authorization, cross-origin credential
+stripping, and a cross-process artifact-cache lock are implemented client-side.
+A hosted public registry, trust-root distribution/rotation, and lifecycle hooks
+remain unimplemented; hooks are deliberately never executed.
 
 ---
 
