@@ -151,6 +151,10 @@ legacy pipeline by default.
 ## Milestone 5 — Platform readiness
 
 - [~] Android/iOS adapters validated on real toolchains (build, not flash).
+  - [x] Host-side native NABC v1 subset runner (`runtime/native`): real C
+        decoder/executor for integers, strings, locals, arithmetic,
+        comparisons, jumps and PRINT/HALT, with Go-VM parity tests. It does not
+        implement calls/arrays/maps/floats/UI and is not a mobile runtime.
   - [x] Generated-project static consistency checks (Kotlin/JNI/CMake symbols,
         asset presence, stale ABI prefix rejection) for Android and iOS.
   - [x] Android scaffold Gradle/NDK project builds APKs in CI, with an API 35

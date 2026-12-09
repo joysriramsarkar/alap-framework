@@ -221,6 +221,12 @@ emits JNI code and a `nilabi.h` header inside the generated project's
 `cpp/` directory. Treat that generated scaffold as project-local, not as a
 versioned ABI.
 
+`runtime/native` contains a host-side C ABI **subset** runner for Alap NABC v1
+(integers/strings/locals/arithmetic/comparisons/jumps/PRINT/HALT). It is
+compiled by the Go test with the host C compiler when available and checked
+against the Go VM. It does not implement calls, arrays, maps, floats, channels,
+UI opcodes, or the Alap stdlib, and it is not a mobile or canonical runtime.
+
 ---
 
 ## Status

@@ -49,7 +49,7 @@ CI (`.github/workflows/ci.yml`) runs, on Linux/macOS/Windows:
 | UI | `ui/{engine,layout,render,state,theme,widgets,a11y,bridge,animation}/*_test.go` |
 | Web | `web/{router,middleware,session,server,ssr,sse,websocket,forms}/*_test.go` |
 | Data | `data/{orm,migration,db}/*_test.go` |
-| Platforms | `platform/{android,ios,linux,onuron,web}/*_test.go` |
+| Platforms | `platform/{android,ios,linux,onuron,web}/*_test.go`, `runtime/native/native_test.go` (host C subset) |
 | Package manager | `pkg/manager/*_test.go`, `pkg/nilpm/server/*_test.go` |
 | End-to-end | `tests/integration_test.go`, `tests/migration_inventory_test.go`, `tests/dual_conformance_test.go`, `examples/pos/*_test.go` |
 | Performance/soak | `tests/soak/*_test.go` (benchmarks + bounded invariants) |
