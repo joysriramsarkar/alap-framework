@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "cases": [
+    { "name": "arithmetic-precedence", "expression": "1 + 2 * 3", "expected": "7" },
+    { "name": "string-concatenation", "expression": "\"Nil\" + \"Lang\"", "expected": "NilLang" },
+    { "name": "ternary-selection", "expression": "true ? \"yes\" : \"no\"", "expected": "yes" },
+    { "name": "boolean-logic", "expression": "(10 > 5) && !(2 == 3)", "expected": "true" }
+  ]
+}
