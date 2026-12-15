@@ -286,10 +286,18 @@ func (v Value) toFloat() float64 {
 // ─── VM frame ─────────────────────────────────────────────────────────────────
 
 type Frame struct {
-	fn     *codegen.Function
-	ip     int
-	locals []Value
-	base   int // stack base
+	fn       *codegen.Function
+	ip       int
+	locals   []Value
+	base     int // stack base
+	handlers []catchHandler
+}
+
+// catchHandler records where to resume when a value is thrown: the catch
+// block's instruction pointer and the operand stack depth to unwind to.
+type catchHandler struct {
+	ip    int
+	stack int
 }
 
 func newFrame(fn *codegen.Function) *Frame {
@@ -502,7 +510,11 @@ func (vm *VM) registerBuiltins() {
 		if len(args) == 0 {
 			return StrVal("null"), nil
 		}
-		return StrVal(args[0].String()), nil
+		out, err := niljson.Stringify(args[0].toRawValue(), false)
+		if err != nil {
+			return Nil, err
+		}
+		return StrVal(out), nil
 	})
 	vm.globals["json_parse"] = NativeFuncVal(func(args []Value) (Value, error) {
 		if len(args) == 0 {
@@ -660,6 +672,23 @@ func (vm *VM) execute(frame *Frame) error {
 			return consts[idx]
 		}
 		return codegen.Constant{}
+	}
+
+	// catch unwinds to the innermost active try handler, pushing the thrown
+	// message as the catch parameter value. It reports whether a handler
+	// consumed the error.
+	catch := func(err error) bool {
+		if len(frame.handlers) == 0 {
+			return false
+		}
+		h := frame.handlers[len(frame.handlers)-1]
+		frame.handlers = frame.handlers[:len(frame.handlers)-1]
+		if len(vm.stack) > h.stack {
+			vm.stack = vm.stack[:h.stack]
+		}
+		frame.ip = h.ip
+		vm.push(StrVal(err.Error()))
+		return true
 	}
 
 	for frame.ip < len(code) {
@@ -942,6 +971,9 @@ func (vm *VM) execute(frame *Frame) error {
 			callee := vm.pop()
 			ret, err := vm.invoke(callee, args)
 			if err != nil {
+				if catch(err) {
+					break
+				}
 				return err
 			}
 			vm.push(ret)
@@ -1013,10 +1045,21 @@ func (vm *VM) execute(frame *Frame) error {
 			// In VM mode, await is synchronous (no actual async scheduler yet)
 			// Value is already resolved on stack
 		case codegen.OP_SPAWN_TASK:
+			argc := int(oper)
+			args := make([]Value, argc)
+			for i := argc - 1; i >= 0; i-- {
+				args[i] = vm.pop()
+			}
 			callee := vm.pop()
-			go func(c Value) {
-				_, _ = vm.invoke(c, nil)
-			}(callee)
+			// The VM has no async scheduler yet (OP_AWAIT is synchronous
+			// too), so run the task inline: sharing this VM's stack and
+			// globals from a goroutine would be a data race.
+			if _, err := vm.invoke(callee, args); err != nil {
+				if catch(err) {
+					break
+				}
+				vm.errors = append(vm.errors, err.Error())
+			}
 		case codegen.OP_CHAN_SEND:
 			v := vm.pop()
 			ch := vm.pop()
@@ -1063,11 +1106,19 @@ func (vm *VM) execute(frame *Frame) error {
 		// ── Error handling ────────────────────────────────────────────────────
 		case codegen.OP_THROW:
 			v := vm.pop()
-			return fmt.Errorf("NilLang panic: %s", v.String())
+			err := fmt.Errorf("NilLang panic: %s", v.String())
+			if catch(err) {
+				break
+			}
+			return err
 		case codegen.OP_TRY_BEGIN:
-			// patch handled by VM try-catch (simplified: just continue)
+			frame.handlers = append(frame.handlers, catchHandler{ip: int(oper), stack: len(vm.stack)})
 		case codegen.OP_TRY_END:
+			if len(frame.handlers) > 0 {
+				frame.handlers = frame.handlers[:len(frame.handlers)-1]
+			}
 		case codegen.OP_CATCH_BEGIN:
+			// The thrown value is already on the stack.
 		}
 	}
 	return nil
@@ -1233,12 +1284,31 @@ func (vm *VM) callArrayMethod(arr Value, method string, args []Value) Value {
 		}
 		return arr
 	case "slice":
-		start, end := 0, len(arr.Slice)
+		n := len(arr.Slice)
+		start, end := 0, n
 		if len(args) > 0 {
 			start = int(args[0].IntVal)
 		}
 		if len(args) > 1 {
 			end = int(args[1].IntVal)
+		}
+		// JS-style: negative offsets count from the end, and the range is
+		// clamped instead of panicking on an out-of-bounds slice.
+		if start < 0 {
+			start += n
+		}
+		if end < 0 {
+			end += n
+		}
+		if start < 0 {
+			start = 0
+		} else if start > n {
+			start = n
+		}
+		if end < start {
+			end = start
+		} else if end > n {
+			end = n
 		}
 		return ArrayVal(arr.Slice[start:end])
 	case "toString":
@@ -1307,18 +1377,28 @@ func (vm *VM) callStringMethod(s Value, method string, args []Value) Value {
 		}
 		return StrVal("")
 	case "substring":
-		start, end := 0, len(str)
+		n := len(str)
+		start, end := 0, n
 		if len(args) > 0 {
 			start = int(args[0].IntVal)
 		}
 		if len(args) > 1 {
 			end = int(args[1].IntVal)
 		}
+		// JS substring: clamp to the string, negative becomes 0, and swapped
+		// bounds are reordered rather than producing an invalid slice.
 		if start < 0 {
 			start = 0
+		} else if start > n {
+			start = n
 		}
-		if end > len(str) {
-			end = len(str)
+		if end < 0 {
+			end = 0
+		} else if end > n {
+			end = n
+		}
+		if start > end {
+			start, end = end, start
 		}
 		return StrVal(str[start:end])
 	case "toString":

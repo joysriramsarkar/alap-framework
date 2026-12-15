@@ -181,6 +181,120 @@ print(nums.length)
 	}
 }
 
+func TestIndexAssignment(t *testing.T) {
+	src := `
+let nums: i32[] = [10, 20, 30]
+nums[1] = 99
+print(nums[1])
+nums[0] += 5
+print(nums[0])
+`
+	out := compile(t, src)
+	lines := strings.Split(out, "\n")
+	expected := []string{"99", "15"}
+	for i, want := range expected {
+		got := strings.TrimSpace(lines[i])
+		if got != want {
+			t.Errorf("line[%d]: expected %q, got %q", i, want, got)
+		}
+	}
+}
+
+func TestTryCatch(t *testing.T) {
+	src := `
+try {
+    throw "boom"
+    print("unreachable")
+} catch (e) {
+    print("caught")
+}
+print("after")
+`
+	out := compile(t, src)
+	lines := strings.Split(out, "\n")
+	expected := []string{"caught", "after"}
+	for i, want := range expected {
+		got := strings.TrimSpace(lines[i])
+		if got != want {
+			t.Errorf("line[%d]: expected %q, got %q", i, want, got)
+		}
+	}
+}
+
+func TestBlockShadowing(t *testing.T) {
+	src := `
+let x: i32 = 1
+if (true) {
+    let x: i32 = 2
+    print(x)
+}
+print(x)
+`
+	out := compile(t, src)
+	lines := strings.Split(out, "\n")
+	expected := []string{"2", "1"}
+	for i, want := range expected {
+		got := strings.TrimSpace(lines[i])
+		if got != want {
+			t.Errorf("line[%d]: expected %q, got %q", i, want, got)
+		}
+	}
+}
+
+func TestJSONStringifyProducesJSON(t *testing.T) {
+	src := `
+print(json_stringify([1, 2, 3]))
+print(json_stringify("hi"))
+`
+	out := compile(t, src)
+	lines := strings.Split(out, "\n")
+	expected := []string{"[1,2,3]", `"hi"`}
+	for i, want := range expected {
+		got := strings.TrimSpace(lines[i])
+		if got != want {
+			t.Errorf("line[%d]: expected %q, got %q", i, want, got)
+		}
+	}
+}
+
+func TestSliceAndSubstringClampOutOfRange(t *testing.T) {
+	src := `
+let a: i32[] = [1, 2, 3]
+print(a.slice(-1).length)
+print(a.slice(10).length)
+print("hello".substring(10).length)
+print("hello".substring(3, 1))
+`
+	out := compile(t, src)
+	lines := strings.Split(out, "\n")
+	expected := []string{"1", "0", "0", "el"}
+	for i, want := range expected {
+		got := strings.TrimSpace(lines[i])
+		if got != want {
+			t.Errorf("line[%d]: expected %q, got %q", i, want, got)
+		}
+	}
+}
+
+func TestSpawnRunsTask(t *testing.T) {
+	src := `
+fn work() {
+    print("worked")
+}
+spawn work()
+print("after")
+`
+	out := compile(t, src)
+	lines := strings.Split(out, "\n")
+	expected := []string{"worked", "after"}
+	for i, want := range expected {
+		got := strings.TrimSpace(lines[i])
+		if got != want {
+			t.Errorf("line[%d]: expected %q, got %q", i, want, got)
+		}
+	}
+}
+
 func TestBoolLogic(t *testing.T) {
 	src := `
 let a: bool = true

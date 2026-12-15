@@ -355,8 +355,16 @@ func (g *Generator) genStmt(stmt ast.Statement) {
 	case *ast.TryCatchStatement:
 		g.genTryCatch(s)
 	case *ast.SpawnStatement:
-		g.genExpr(s.Call)
-		g.emit(OP_SPAWN_TASK)
+		if call, ok := s.Call.(*ast.CallExpr); ok {
+			g.genExpr(call.Callee)
+			for _, arg := range call.Arguments {
+				g.genExpr(arg)
+			}
+			g.emit(OP_SPAWN_TASK, int32(len(call.Arguments)))
+		} else {
+			g.genExpr(s.Call)
+			g.emit(OP_SPAWN_TASK)
+		}
 	case *ast.TaskStatement:
 		// inline task block as spawn
 		fn := g.genAnonymousFunc(nil, s.Body)
@@ -478,6 +486,17 @@ func (g *Generator) genBlock(block *ast.BlockStatement) {
 	if block == nil {
 		return
 	}
+	// A block is a lexical scope: `let` bindings inside it must not overwrite
+	// same-named outer bindings. Keep the outer map intact and restore it
+	// afterwards; the slots themselves stay allocated for the function.
+	outer := g.locals
+	scoped := make(map[string]int, len(outer))
+	for name, idx := range outer {
+		scoped[name] = idx
+	}
+	g.locals = scoped
+	defer func() { g.locals = outer }()
+
 	for _, stmt := range block.Body {
 		g.genStmt(stmt)
 	}
@@ -932,6 +951,10 @@ func (g *Generator) genBinary(e *ast.BinaryExpr) {
 }
 
 func (g *Generator) genAssign(e *ast.AssignExpr) {
+	if idx, ok := e.Left.(*ast.IndexExpr); ok {
+		g.genIndexAssign(e, idx)
+		return
+	}
 	if e.Op != "=" {
 		// compound: load, operate, store
 		g.genExpr(e.Left)
@@ -970,6 +993,62 @@ func (g *Generator) genAssign(e *ast.AssignExpr) {
 		g.emit(OP_LOAD_CONST, cidx)
 		g.emit(OP_STORE_FIELD)
 	}
+}
+
+// genIndexAssign compiles assignment to an indexed target: a[i] = v and
+// compound forms such as a[i] += v. The VM's OP_STORE_INDEX expects
+// [object, index, value] on the stack and leaves the stack empty, so the
+// assigned value is duplicated first to preserve expression semantics.
+func (g *Generator) genIndexAssign(e *ast.AssignExpr, idx *ast.IndexExpr) {
+	valTmp := g.defineLocal(fmt.Sprintf("$index_val_%d", len(g.current.LocalNames)))
+
+	if e.Op == "=" {
+		g.genExpr(idx.Object)
+		g.genExpr(idx.Index)
+		g.genExpr(e.Right)
+		// Keep the assigned value as the expression result: OP_STORE_INDEX
+		// consumes [object, index, value], so stash one copy first.
+		g.emit(OP_DUP)
+		g.emit(OP_STORE_LOCAL, valTmp)
+		g.emit(OP_STORE_INDEX)
+		g.emit(OP_LOAD_LOCAL, valTmp)
+		return
+	}
+
+	// Compound assignment: keep object and index in temporaries so each
+	// sub-expression is evaluated exactly once.
+	objTmp := g.defineLocal(fmt.Sprintf("$index_obj_%d", len(g.current.LocalNames)))
+	idxTmp := g.defineLocal(fmt.Sprintf("$index_key_%d", len(g.current.LocalNames)))
+
+	g.genExpr(idx.Object)
+	g.emit(OP_STORE_LOCAL, objTmp)
+	g.genExpr(idx.Index)
+	g.emit(OP_STORE_LOCAL, idxTmp)
+
+	g.emit(OP_LOAD_LOCAL, objTmp)
+	g.emit(OP_LOAD_LOCAL, idxTmp)
+	g.emit(OP_LOAD_INDEX)
+
+	g.genExpr(e.Right)
+	switch e.Op {
+	case "+=":
+		g.emit(OP_ADD)
+	case "-=":
+		g.emit(OP_SUB)
+	case "*=":
+		g.emit(OP_MUL)
+	case "/=":
+		g.emit(OP_DIV)
+	case "%=":
+		g.emit(OP_MOD)
+	}
+	g.emit(OP_STORE_LOCAL, valTmp)
+
+	g.emit(OP_LOAD_LOCAL, objTmp)
+	g.emit(OP_LOAD_LOCAL, idxTmp)
+	g.emit(OP_LOAD_LOCAL, valTmp)
+	g.emit(OP_STORE_INDEX)
+	g.emit(OP_LOAD_LOCAL, valTmp)
 }
 
 func (g *Generator) genCall(e *ast.CallExpr) {
